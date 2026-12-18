@@ -1,44 +1,35 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { GraduationCap, Palette, RotateCcw, Check, X as XIcon } from 'lucide-react';
 import { Chess } from 'chess.js';
-import { Link } from 'react-router-dom';
-import { GraduationCap, Palette } from 'lucide-react';
+import type { Move, Square } from 'chess.js';
+
 import ChessBoard from '../components/ChessBoard';
 import GameList from '../components/GameList';
+import ClassificationIcon from '../components/ClassificationIcon';
+import PlayerBar from '../components/PlayerBar';
+import SoundToggle from '../components/SoundToggle';
+import { materialFromFen } from '../utils/material';
+import { playMoveSound, playSound } from '../services/sounds';
+import { detectOpening } from '../utils/openings';
+import { CLASS_META, CLASS_PHRASE } from '../utils/classificationMeta';
 import { useChessGamesContext } from '../context/ChessGamesContext';
-import { evaluatePosition, ensureEngineReady } from '../services/stockfish';
+import { ensureEngineReady, mainEngine } from '../services/stockfish';
 import { explainMove } from '../services/aiExplainer';
+import {
+  classifyGame, summarizeGame, parsePlies, pvToSan, winPct, uciToSan, moveToUci, CLASS_ORDER,
+  type Ply, type PositionEval, type MoveAnalysis, type MoveClass, type SideSummary,
+} from '../services/moveClassifier';
+import { analyzePositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
+import { getCachedAnalysis } from '../services/analysisCache';
 import { formatEvalLabel, EvalBar } from '../utils/evalBar';
 import { BOARD_THEMES, loadSavedTheme } from '../utils/boardThemes';
 import type { BoardTheme } from '../utils/boardThemes';
 import { PIECE_SETS, loadSavedPieceSet, getKingThumbnail } from '../utils/pieceSets';
 import type { ParsedGame } from '../types/chess';
 
-// ── Types ────────────────────────────────────────────────────────────────────
-
-interface Ply {
-  san: string;
-  from: string;
-  to: string;
-  color: 'w' | 'b';
-  moveNumber: number;
-  fenBefore: string;
-  fenAfter: string;
-}
-
-interface PlyEval {
-  normalizedScore: number;
-  bestMove: string;
-  pvSan: string[];
-}
-
-type Classification = 'blunder' | 'mistake' | 'inaccuracy';
-
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const DEPTH                = 15;
-const BLUNDER_THRESHOLD    = 300;
-const MISTAKE_THRESHOLD    = 100;
-const INACCURACY_THRESHOLD = 50;
 const RIGHT_WIDTH          = 340;
 const EXPLANATION_ERROR    = '__error__';
 
@@ -51,143 +42,16 @@ function formatScore(score: number): string {
   return score > 0 ? `+${s}` : s;
 }
 
-
-function classifyPly(
-  evals: (PlyEval | null)[],
-  plyIdx: number,
-  color: 'w' | 'b',
-): { classification?: Classification; scoreDrop: number } {
-  const before = evals[plyIdx];
-  const after  = evals[plyIdx + 1];
-  if (!before || !after) return { scoreDrop: 0 };
-  const drop =
-    color === 'w'
-      ? before.normalizedScore - after.normalizedScore
-      : after.normalizedScore - before.normalizedScore;
-  if (drop >= BLUNDER_THRESHOLD)    return { classification: 'blunder',    scoreDrop: drop };
-  if (drop >= MISTAKE_THRESHOLD)    return { classification: 'mistake',    scoreDrop: drop };
-  if (drop >= INACCURACY_THRESHOLD) return { classification: 'inaccuracy', scoreDrop: drop };
-  return { scoreDrop: Math.max(0, drop) };
-}
-
-function parsePlies(pgn: string): { plies: Ply[]; fens: string[]; opening: string | null } {
-  const tmp = new Chess();
-  tmp.loadPgn(pgn);
-  const history  = tmp.history({ verbose: true });
-  const headers  = tmp.header();
-  const setupFen = headers['FEN'];
-  const opening  = headers['Opening'] ?? null;
-
-  const chess = new Chess();
-  if (setupFen) chess.load(setupFen);
-
-  const fens: string[] = [chess.fen()];
-  const plies: Ply[]   = [];
-
-  for (const move of history) {
-    const fenBefore = chess.fen();
-    chess.move(move);
-    plies.push({
-      san: move.san,
-      from: move.from,
-      to: move.to,
-      color: move.color,
-      moveNumber:
-        move.color === 'w'
-          ? Math.ceil(plies.length / 2) + 1
-          : Math.ceil((plies.length + 1) / 2),
-      fenBefore,
-      fenAfter: chess.fen(),
-    });
-    fens.push(chess.fen());
-  }
-  return { plies, fens, opening };
-}
-
-// ── Sub-components ────────────────────────────────────────────────────────────
-
-const CLASS_META: Record<Classification, { symbol: string; color: string; label: string }> = {
-  blunder:    { symbol: '??', color: 'var(--move-blunder)',    label: 'Blunder' },
-  mistake:    { symbol: '?',  color: 'var(--move-mistake)',    label: 'Mistake' },
-  inaccuracy: { symbol: '?!', color: 'var(--move-inaccuracy)', label: 'Inaccuracy' },
-};
-
-function ClassBadge({ c }: { c?: Classification }) {
-  if (!c) return null;
-  const { symbol, color, label } = CLASS_META[c];
-  return (
-    <span
-      aria-hidden="true"
-      title={label}
-      style={{
-        color,
-        fontWeight: 700,
-        fontSize: 11,
-        lineHeight: 1,
-        flexShrink: 0,
-        letterSpacing: '-0.5px',
-        fontFamily: '"Roboto Mono", monospace',
-      }}
-    >
-      {symbol}
-    </span>
-  );
-}
-
-// ── Player nameplate ─────────────────────────────────────────────────────────
-
-interface NameplateProps {
-  name:   string;
-  rating: number;
-  color:  'white' | 'black';
-  isUser: boolean;
-}
-
-function PlayerNameplate({ name, rating, color, isUser }: NameplateProps) {
-  return (
-    <div className="flex items-center gap-2.5 py-1.5 w-full">
-      {/* Avatar circle */}
-      <div
-        className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
-        style={{
-          backgroundColor: color === 'white' ? 'rgba(240,217,181,0.12)' : 'rgba(30,28,25,0.85)',
-          border: `1px solid ${color === 'white' ? 'rgba(240,217,181,0.22)' : 'rgba(255,255,255,0.07)'}`,
-          color: 'var(--text-secondary)',
-        }}
-        aria-hidden="true"
-      >
-        {name.charAt(0).toUpperCase()}
-      </div>
-
-      {/* Name + rating */}
-      <div className="flex items-center gap-2 min-w-0 flex-1">
-        <span
-          className="font-semibold text-sm truncate"
-          style={{ color: isUser ? 'var(--text-accent)' : 'var(--text-primary)' }}
-        >
-          {name}
-        </span>
-        <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
-          ({rating})
-        </span>
-        {isUser && (
-          <span
-            className="px-1.5 py-0.5 rounded text-xs font-bold shrink-0"
-            style={{ backgroundColor: 'var(--brand-green)', color: '#fff' }}
-          >
-            You
-          </span>
-        )}
-      </div>
-    </div>
-  );
+/** Moves the AI coach can explain (everything except book and forced moves). */
+function isCoachable(a: MoveAnalysis | null | undefined): a is MoveAnalysis {
+  return !!a && a.classification !== 'book' && a.classification !== 'forced';
 }
 
 // ── Move table ────────────────────────────────────────────────────────────────
 
 interface MoveTableProps {
   plies:             Ply[];
-  evals:             (PlyEval | null)[];
+  analysis:          (MoveAnalysis | null)[];
   currentPly:        number;
   onJump:            (idx: number) => void;
   openingName:       string | null;
@@ -197,7 +61,7 @@ interface MoveTableProps {
 }
 
 function MoveTable({
-  plies, evals, currentPly, onJump,
+  plies, analysis, currentPly, onJump,
   openingName, explanations, loadingExplainPly, onExplain,
 }: MoveTableProps) {
   const activeRef   = useRef<HTMLButtonElement>(null);
@@ -258,8 +122,8 @@ function MoveTable({
       {/* Move rows */}
       <ol aria-label="Move list" className="move-list overflow-y-auto flex-1 min-h-0 list-none m-0 p-0">
         {pairs.map(([white, wi, black, bi]) => {
-          const wClass  = classifyPly(evals, wi, 'w');
-          const bClass  = black ? classifyPly(evals, bi, 'b') : undefined;
+          const wA = analysis[wi];
+          const bA = black ? analysis[bi] : null;
           const wActive = currentPly === wi + 1;
           const bActive = currentPly === bi + 1;
 
@@ -288,19 +152,19 @@ function MoveTable({
                 <button
                   ref={wActive ? activeRef : undefined}
                   onClick={() => onJump(wi + 1)}
-                  aria-label={`Move ${white.moveNumber} white: ${white.san}${wClass.classification ? `, ${wClass.classification}` : ''}`}
+                  aria-label={`Move ${white.moveNumber} white: ${white.san}${wA ? `, ${CLASS_META[wA.classification].label}` : ''}`}
                   aria-current={wActive ? 'true' : undefined}
                   className="move-btn"
                   style={moveBtnStyle(wActive)}
                 >
-                  {wClass.classification && <ClassBadge c={wClass.classification} />}
+                  {wA && <ClassificationIcon c={wA.classification} size={15} />}
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {white.san}
                   </span>
                 </button>
 
-                {/* Ask Coach — white classified moves only */}
-                {wClass.classification && (
+                {/* Ask Coach */}
+                {isCoachable(wA) && (
                   loadingExplainPly === wi ? (
                     <span
                       className="w-3 h-3 border border-amber-400 border-t-transparent rounded-full animate-spin shrink-0 mr-1"
@@ -310,7 +174,7 @@ function MoveTable({
                     <button
                       onClick={() => onExplain(wi)}
                       disabled={isExplaining}
-                      aria-label={`Ask AI coach to explain this ${wClass.classification}`}
+                      aria-label={`Ask AI coach to explain ${white.san}`}
                       title="Ask AI coach"
                       className="shrink-0 p-1 rounded transition-colors disabled:opacity-30"
                       style={{
@@ -333,19 +197,19 @@ function MoveTable({
                     <button
                       ref={bActive ? activeRef : undefined}
                       onClick={() => onJump(bi + 1)}
-                      aria-label={`Move ${black.moveNumber} black: ${black.san}${bClass?.classification ? `, ${bClass.classification}` : ''}`}
+                      aria-label={`Move ${black.moveNumber} black: ${black.san}${bA ? `, ${CLASS_META[bA.classification].label}` : ''}`}
                       aria-current={bActive ? 'true' : undefined}
                       className="move-btn"
                       style={moveBtnStyle(bActive)}
                     >
-                      {bClass?.classification && <ClassBadge c={bClass.classification} />}
+                      {bA && <ClassificationIcon c={bA.classification} size={15} />}
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {black.san}
                       </span>
                     </button>
 
-                    {/* Ask Coach — black classified moves only */}
-                    {bClass?.classification && (
+                    {/* Ask Coach */}
+                    {isCoachable(bA) && (
                       loadingExplainPly === bi ? (
                         <span
                           className="w-3 h-3 border border-amber-400 border-t-transparent rounded-full animate-spin shrink-0 mr-1"
@@ -355,7 +219,7 @@ function MoveTable({
                         <button
                           onClick={() => onExplain(bi)}
                           disabled={isExplaining}
-                          aria-label={`Ask AI coach to explain this ${bClass.classification}`}
+                          aria-label={`Ask AI coach to explain ${black.san}`}
                           title="Ask AI coach"
                           className="shrink-0 p-1 rounded transition-colors disabled:opacity-30"
                           style={{
@@ -380,234 +244,141 @@ function MoveTable({
   );
 }
 
-// ── Accuracy panel ────────────────────────────────────────────────────────────
+// ── Review summary (chess.com "Game Review" card) ────────────────────────────
 
-// Maps centipawn loss to per-move accuracy % (Lichess formula).
-function movePctAccuracy(cpLoss: number): number {
-  return Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * Math.max(0, cpLoss)) - 3.1668));
-}
-
-function accuracyColor(acc: number): string {
-  if (acc >= 85) return 'var(--brand-green)';
-  if (acc >= 70) return 'var(--move-inaccuracy)';
-  return 'var(--move-blunder)';
-}
-
-interface PlayerSummary {
-  accuracy:    number | null;
-  best:        number;
-  inaccuracies: number;
-  mistakes:    number;
-  blunders:    number;
-}
-
-function buildPlayerSummary(
-  color: 'w' | 'b',
-  plies: Ply[],
-  evals: (PlyEval | null)[],
-): PlayerSummary {
-  let best = 0, inaccuracies = 0, mistakes = 0, blunders = 0;
-  const accuracies: number[] = [];
-
-  for (let i = 0; i < plies.length; i++) {
-    if (plies[i].color !== color) continue;
-    const { classification, scoreDrop } = classifyPly(evals, i, color);
-    if      (classification === 'blunder')    blunders++;
-    else if (classification === 'mistake')    mistakes++;
-    else if (classification === 'inaccuracy') inaccuracies++;
-    else                                      best++;
-    if (evals[i] !== null && evals[i + 1] !== null) {
-      accuracies.push(movePctAccuracy(Math.max(0, scoreDrop)));
-    }
-  }
-
-  const accuracy = accuracies.length > 0
-    ? accuracies.reduce((a, b) => a + b, 0) / accuracies.length
-    : null;
-
-  return { accuracy, best, inaccuracies, mistakes, blunders };
-}
-
-// Radial SVG ring showing accuracy percentage
-function AccuracyRing({ accuracy }: { accuracy: number | null }) {
-  const SIZE  = 48;
-  const R     = 19;
-  const CIRC  = 2 * Math.PI * R;
-  const color = accuracy !== null ? accuracyColor(accuracy) : 'var(--bg-surface)';
-  const dash  = accuracy !== null ? CIRC * (accuracy / 100) : 0;
-
+function AccuracyBox({ accuracy, side }: { accuracy: number | null; side: 'w' | 'b' }) {
   return (
-    <div style={{ position: 'relative', width: SIZE, height: SIZE, flexShrink: 0 }}>
-      <svg
-        width={SIZE}
-        height={SIZE}
-        viewBox={`0 0 ${SIZE} ${SIZE}`}
-        style={{ transform: 'rotate(-90deg)', display: 'block' }}
-        aria-hidden="true"
-      >
-        {/* Track */}
-        <circle cx={SIZE / 2} cy={SIZE / 2} r={R} fill="none" stroke="var(--bg-surface)" strokeWidth={4} />
-        {/* Progress arc */}
-        {accuracy !== null && (
-          <circle
-            cx={SIZE / 2} cy={SIZE / 2} r={R}
-            fill="none"
-            stroke={color}
-            strokeWidth={4}
-            strokeDasharray={`${dash} ${CIRC - dash}`}
-            strokeLinecap="round"
-          />
-        )}
-      </svg>
-      {/* Centered label */}
+    <div
+      style={{
+        minWidth: 64,
+        padding: '6px 10px',
+        borderRadius: 6,
+        textAlign: 'center',
+        fontSize: 18,
+        fontWeight: 800,
+        fontVariantNumeric: 'tabular-nums',
+        backgroundColor: side === 'w' ? '#f4f1ec' : '#1c1a18',
+        color: side === 'w' ? '#1c1a18' : '#f4f1ec',
+        border: side === 'b' ? '1px solid rgba(255,255,255,0.12)' : '1px solid transparent',
+        boxShadow: '0 2px 6px rgba(0,0,0,0.35)',
+      }}
+      title={accuracy !== null ? `Accuracy ${accuracy.toFixed(1)}%` : undefined}
+    >
+      {accuracy !== null ? accuracy.toFixed(1) : '—'}
+    </div>
+  );
+}
+
+function SummaryAvatar({ name, isUser }: { name: string; isUser: boolean }) {
+  return (
+    <div className="flex flex-col items-center gap-1 min-w-0" style={{ width: 96 }}>
       <div
+        aria-hidden="true"
         style={{
-          position: 'absolute', inset: 0,
-          display: 'flex', flexDirection: 'column',
-          alignItems: 'center', justifyContent: 'center',
-          gap: 0,
+          width: 36, height: 36, borderRadius: 6,
+          backgroundColor: 'var(--bg-surface)',
+          border: isUser ? '2px solid var(--brand-green)' : '1px solid rgba(255,255,255,0.08)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          fontSize: 15, fontWeight: 700, color: 'var(--text-primary)',
         }}
       >
-        {accuracy !== null ? (
-          <>
-            <span style={{ fontSize: 11, fontWeight: 700, lineHeight: 1, color }}>
-              {accuracy.toFixed(1)}
-            </span>
-            <span style={{ fontSize: 8, color: 'var(--text-secondary)', lineHeight: 1.2 }}>%</span>
-          </>
-        ) : (
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>—</span>
-        )}
+        {name.charAt(0).toUpperCase()}
       </div>
+      <span
+        className="truncate w-full text-center"
+        style={{ fontSize: 12, fontWeight: 600, color: isUser ? 'var(--text-accent)' : 'var(--text-secondary)' }}
+      >
+        {name}
+      </span>
     </div>
   );
 }
 
-const PILL_META = [
-  { key: 'best'        as const, symbol: '✓',  label: 'Best',       color: 'var(--move-best)',       bg: 'rgba(106,170,100,0.22)' },
-  { key: 'inaccuracies'as const, symbol: '?!', label: 'Inaccuracy', color: 'var(--move-inaccuracy)', bg: 'rgba(246,198,64,0.22)'  },
-  { key: 'mistakes'    as const, symbol: '?',  label: 'Mistake',    color: 'var(--move-mistake)',    bg: 'rgba(229,140,42,0.22)'  },
-  { key: 'blunders'    as const, symbol: '??', label: 'Blunder',    color: 'var(--move-blunder)',    bg: 'rgba(204,50,50,0.22)'   },
-];
-
-function PlayerAccuracyRow({
-  name, rating, isUser, summary,
-}: {
-  name: string; rating: number; isUser: boolean; summary: PlayerSummary;
-}) {
-  const counts = {
-    best:         summary.best,
-    inaccuracies: summary.inaccuracies,
-    mistakes:     summary.mistakes,
-    blunders:     summary.blunders,
-  };
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      {/* Avatar + name + ring */}
-      <div className="flex items-center gap-2.5">
-        <div
-          aria-hidden="true"
-          style={{
-            width: 32, height: 32, borderRadius: '50%', flexShrink: 0,
-            backgroundColor: 'var(--bg-surface)',
-            border: '1px solid rgba(255,255,255,0.07)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)',
-          }}
-        >
-          {name.charAt(0).toUpperCase()}
-        </div>
-
-        <div className="flex flex-col min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className="truncate"
-              style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}
-            >
-              {name}
-            </span>
-            {isUser && (
-              <span
-                style={{
-                  fontSize: 9, fontWeight: 700, flexShrink: 0,
-                  backgroundColor: 'var(--brand-green)', color: '#fff',
-                  borderRadius: 3, padding: '1px 4px',
-                }}
-              >
-                You
-              </span>
-            )}
-          </div>
-          <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{rating}</span>
-        </div>
-
-        <AccuracyRing accuracy={summary.accuracy} />
-      </div>
-
-      {/* Classification pills — only non-zero counts */}
-      <div className="flex flex-wrap gap-1" style={{ paddingLeft: 42 }}>
-        {PILL_META.map(({ key, symbol, label, color, bg }) => {
-          const count = counts[key];
-          if (count === 0) return null;
-          return (
-            <span
-              key={key}
-              title={label}
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: 3,
-                padding: '2px 6px', borderRadius: 12,
-                backgroundColor: bg,
-                fontSize: 11, fontWeight: 600, lineHeight: 1.4,
-                fontFamily: '"Roboto Mono", monospace',
-                color,
-              }}
-            >
-              {count} {symbol}
-            </span>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-interface AccuracyPanelProps {
-  plies:    Ply[];
-  evals:    (PlyEval | null)[];
+interface ReviewSummaryProps {
+  summary:  { w: SideSummary; b: SideSummary };
+  /** e.g. "Hikaru won by resignation" */
+  termination?: string | null;
   white:    { name: string; rating: number };
   black:    { name: string; rating: number };
   username: string;
+  /** Jumps to the next move of this class (cycling), for either side. */
+  onFind:   (c: MoveClass) => void;
 }
 
-function AccuracyPanel({ plies, evals, white, black, username }: AccuracyPanelProps) {
-  const whiteSummary = useMemo(() => buildPlayerSummary('w', plies, evals), [plies, evals]);
-  const blackSummary = useMemo(() => buildPlayerSummary('b', plies, evals), [plies, evals]);
+function ReviewSummary({ summary, termination, white, black, username, onFind }: ReviewSummaryProps) {
+  const isUser = (n: string) => username.toLowerCase() === n.toLowerCase();
 
   return (
     <section
-      aria-label="Game accuracy summary"
+      aria-label="Game review summary"
       className="shrink-0"
-      style={{
-        padding: '12px 16px',
-        borderBottom: '1px solid rgba(255,255,255,0.06)',
-      }}
+      style={{ padding: '12px 14px 10px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}
     >
-      <div className="flex flex-col gap-3">
-        <PlayerAccuracyRow
-          name={white.name}
-          rating={white.rating}
-          isUser={username.toLowerCase() === white.name.toLowerCase()}
-          summary={whiteSummary}
-        />
-        <div style={{ height: 1, backgroundColor: 'rgba(255,255,255,0.05)' }} />
-        <PlayerAccuracyRow
-          name={black.name}
-          rating={black.rating}
-          isUser={username.toLowerCase() === black.name.toLowerCase()}
-          summary={blackSummary}
-        />
+      {termination && (
+        <p className="text-center mb-3" style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+          {termination}
+        </p>
+      )}
+
+      {/* Players */}
+      <div className="flex items-start justify-between" style={{ paddingLeft: 70 }}>
+        <SummaryAvatar name={white.name} isUser={isUser(white.name)} />
+        <SummaryAvatar name={black.name} isUser={isUser(black.name)} />
       </div>
+
+      {/* Accuracy */}
+      <div className="flex items-center justify-between mt-2">
+        <span style={{ width: 70, fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Accuracy</span>
+        <div className="flex justify-center" style={{ width: 96 }}>
+          <AccuracyBox accuracy={summary.w.accuracy} side="w" />
+        </div>
+        <div className="flex justify-center" style={{ width: 96 }}>
+          <AccuracyBox accuracy={summary.b.accuracy} side="b" />
+        </div>
+      </div>
+
+      <div style={{ height: 1, backgroundColor: 'rgba(255,255,255,0.06)', margin: '10px 0 4px' }} />
+
+      {/* Classification counts */}
+      <ul className="list-none m-0 p-0">
+        {CLASS_ORDER.map((c) => {
+          const meta = CLASS_META[c];
+          const wc = summary.w.counts[c];
+          const bc = summary.b.counts[c];
+          const any = wc + bc > 0;
+          return (
+            <li key={c}>
+              <button
+                onClick={() => any && onFind(c)}
+                disabled={!any}
+                className="w-full flex items-center justify-between rounded transition-colors enabled:hover:bg-white/[0.04] enabled:cursor-pointer"
+                style={{ padding: '3px 0' }}
+                title={any ? `Jump to ${meta.label.toLowerCase()} moves` : undefined}
+              >
+                <span style={{ width: 70, textAlign: 'left', fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {meta.label}
+                </span>
+                <span
+                  className="tabular-nums"
+                  style={{ width: 36, textAlign: 'right', fontSize: 13, fontWeight: 700, color: wc ? meta.color : 'var(--text-secondary)', opacity: wc ? 1 : 0.4 }}
+                >
+                  {wc}
+                </span>
+                <span style={{ opacity: any ? 1 : 0.35 }}>
+                  <ClassificationIcon c={c} size={18} title={false} />
+                </span>
+                <span
+                  className="tabular-nums"
+                  style={{ width: 36, textAlign: 'left', fontSize: 13, fontWeight: 700, color: bc ? meta.color : 'var(--text-secondary)', opacity: bc ? 1 : 0.4 }}
+                >
+                  {bc}
+                </span>
+                <span style={{ width: 36 }} />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }
@@ -625,13 +396,16 @@ function gScoreToY(score: number): number {
 }
 
 interface EvalGraphProps {
-  evals:      (PlyEval | null)[];
+  evals:      (PositionEval | null)[];
+  analysis:   (MoveAnalysis | null)[];
   plies:      Ply[];
   currentPly: number;
   onJump:     (ply: number) => void;
 }
 
-function EvalGraph({ evals, plies, currentPly, onJump }: EvalGraphProps) {
+const GRAPH_MARKED: MoveClass[] = ['brilliant', 'great', 'miss', 'mistake', 'blunder'];
+
+function EvalGraph({ evals, analysis, plies, currentPly, onJump }: EvalGraphProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoverPly, setHoverPly] = useState<number | null>(null);
 
@@ -650,7 +424,7 @@ function EvalGraph({ evals, plies, currentPly, onJump }: EvalGraphProps) {
   for (let i = 0; i <= lastAnalyzed; i++) {
     const e = evals[i];
     const x = plyToX(i);
-    const y = e !== null ? gScoreToY(e.normalizedScore) : ZERO_Y;
+    const y = e !== null ? gScoreToY(e.score) : ZERO_Y;
     if (i === 0) {
       lineD = `M ${x},${y}`;
       areaD = `M ${x},${ZERO_Y} L ${x},${y}`;
@@ -661,17 +435,16 @@ function EvalGraph({ evals, plies, currentPly, onJump }: EvalGraphProps) {
   }
   areaD += ` L ${plyToX(lastAnalyzed)},${ZERO_Y} Z`;
 
-  // Blunder / mistake dots on the graph line
+  // Brilliant / great / miss / mistake / blunder dots on the graph line
   const markers: { x: number; y: number; color: string; key: number }[] = [];
   for (let i = 0; i < plies.length && i < lastAnalyzed; i++) {
     const e = evals[i + 1];
-    if (!e) continue;
-    const { classification } = classifyPly(evals, i, plies[i].color);
-    if (!classification || classification === 'inaccuracy') continue;
+    const a = analysis[i];
+    if (!e || !a || !GRAPH_MARKED.includes(a.classification)) continue;
     markers.push({
       x: plyToX(i + 1),
-      y: gScoreToY(e.normalizedScore),
-      color: CLASS_META[classification].color,
+      y: gScoreToY(e.score),
+      color: CLASS_META[a.classification].color,
       key: i,
     });
   }
@@ -694,7 +467,8 @@ function EvalGraph({ evals, plies, currentPly, onJump }: EvalGraphProps) {
   const hoverEval    = clampedHover !== null ? evals[clampedHover] : null;
   const hoverSan     = clampedHover !== null && clampedHover > 0 ? plies[clampedHover - 1] : null;
 
-  const curY = evals[currentPly] !== null ? gScoreToY(evals[currentPly]!.normalizedScore) : ZERO_Y;
+  const curEval = evals[currentPly];
+  const curY = curEval ? gScoreToY(curEval.score) : ZERO_Y;
   const curX = plyToX(currentPly);
 
   return (
@@ -750,7 +524,7 @@ function EvalGraph({ evals, plies, currentPly, onJump }: EvalGraphProps) {
 
         {/* Classification markers */}
         {markers.map(m => (
-          <circle key={m.key} cx={m.x} cy={m.y} r={3.5} fill={m.color} />
+          <circle key={m.key} cx={m.x} cy={m.y} r={4.5} fill={m.color} stroke="rgba(0,0,0,0.5)" strokeWidth={0.8} />
         ))}
 
         {/* Current ply: vertical line + dot */}
@@ -814,7 +588,7 @@ function EvalGraph({ evals, plies, currentPly, onJump }: EvalGraphProps) {
               ? `${hoverSan.moveNumber}${hoverSan.color === 'b' ? '…' : '.'} ${hoverSan.san} `
               : 'Start '}
             <span style={{ color: 'var(--text-secondary)' }}>
-              {formatEvalLabel(hoverEval.normalizedScore)}
+              {formatEvalLabel(hoverEval.score)}
             </span>
           </span>
         </div>
@@ -823,52 +597,166 @@ function EvalGraph({ evals, plies, currentPly, onJump }: EvalGraphProps) {
   );
 }
 
-// ── Move feedback bubble ─────────────────────────────────────────────────────
+// ── Coach bubble (chess.com-style move feedback) ─────────────────────────────
 
-const FEEDBACK_TEXT: Record<Classification, string> = {
-  blunder:    'A serious mistake that significantly weakens the position.',
-  mistake:    'An imprecise move — a better option was available.',
-  inaccuracy: 'A slightly inaccurate choice.',
+const CLASS_DETAIL: Partial<Record<MoveClass, string>> = {
+  brilliant:  'A sound sacrifice — material given up for a winning idea.',
+  great:      'The only good move in the position. Every alternative loses ground.',
+  miss:       'Your opponent slipped, and this move let them off the hook.',
+  blunder:    'This move seriously damages your position.',
+  mistake:    'A better option was available.',
+  inaccuracy: 'A slightly better move was available.',
+  book:       'A well-known opening move.',
+  forced:     'The only legal move.',
 };
 
-function MoveFeedback({
-  classification,
-  onBestMove,
-  hasBestMove,
+const RETRYABLE: MoveClass[] = ['inaccuracy', 'mistake', 'miss', 'blunder'];
+
+function CoachBubble({
+  ply, analysis, evalAfter, onShowBest, showingBest, onRetry,
 }: {
-  classification: Classification;
-  onBestMove:     () => void;
-  hasBestMove:    boolean;
+  ply:         Ply;
+  analysis:    MoveAnalysis;
+  evalAfter:   number | undefined;
+  onShowBest:  () => void;
+  showingBest: boolean;
+  onRetry:     () => void;
 }) {
-  const { symbol, color, label } = CLASS_META[classification];
+  const c        = analysis.classification;
+  const meta     = CLASS_META[c];
+  const goodish  = c === 'brilliant' || c === 'great' || c === 'best' || c === 'book' || c === 'forced';
+  const showBest = !goodish && !!analysis.bestSan;
+
   return (
     <div
       className="shrink-0"
       style={{
-        margin: '0 12px 8px',
+        margin: '8px 12px',
         padding: '10px 12px',
-        borderRadius: 6,
+        borderRadius: 8,
         backgroundColor: 'var(--bg-tertiary)',
-        border: '1px solid rgba(255,255,255,0.06)',
+        border: `1px solid color-mix(in srgb, ${meta.color} 35%, transparent)`,
+        boxShadow: `inset 3px 0 0 ${meta.color}`,
       }}
     >
-      <div className="flex items-center gap-1.5 mb-1.5">
-        <span style={{ fontFamily: '"Roboto Mono", monospace', fontWeight: 700, fontSize: 12, color }}>
-          {symbol}
-        </span>
-        <span style={{ fontSize: 12, fontWeight: 700, color }}>{label}</span>
+      <div className="flex items-center gap-2">
+        <ClassificationIcon c={c} size={22} />
+        <p className="flex-1 min-w-0" style={{ fontSize: 14, fontWeight: 700, color: meta.color, lineHeight: 1.3 }}>
+          <span style={{ fontFamily: '"Roboto Mono", monospace' }}>{ply.san}</span> {CLASS_PHRASE[c]}
+        </p>
+        {evalAfter !== undefined && (
+          <span
+            className="tabular-nums shrink-0"
+            style={{
+              fontFamily: '"Roboto Mono", monospace', fontSize: 12, fontWeight: 700,
+              padding: '1px 6px', borderRadius: 4,
+              backgroundColor: evalAfter >= 0 ? '#f4f1ec' : '#1c1a18',
+              color: evalAfter >= 0 ? '#1c1a18' : '#f4f1ec',
+            }}
+          >
+            {formatEvalLabel(evalAfter)}
+          </span>
+        )}
       </div>
-      <p style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 10 }}>
-        {FEEDBACK_TEXT[classification]}
+
+      {CLASS_DETAIL[c] && (
+        <p style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 6 }}>
+          {CLASS_DETAIL[c]}
+        </p>
+      )}
+
+      {showBest && (
+        <div className="flex items-center justify-between gap-2 mt-2">
+          <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            The best move was{' '}
+            <span style={{ fontFamily: '"Roboto Mono", monospace', fontWeight: 700, color: 'var(--move-best)' }}>
+              {analysis.bestSan}
+            </span>
+          </p>
+          <div className="flex gap-1.5 shrink-0">
+            {RETRYABLE.includes(c) && (
+              <button
+                className="btn-secondary flex items-center gap-1"
+                style={{ fontSize: 11, padding: '4px 10px' }}
+                onClick={onRetry}
+                title="Try to find a better move"
+              >
+                <RotateCcw className="w-3 h-3" /> Retry
+              </button>
+            )}
+            <button
+              className="btn-primary"
+              style={{ fontSize: 11, padding: '4px 10px' }}
+              onClick={onShowBest}
+              aria-pressed={showingBest}
+            >
+              {showingBest ? 'Hide best' : 'Best'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Retry panel (chess.com "Retry": find a better move) ──────────────────────
+
+type RetryState = 'waiting' | 'checking' | 'correct' | 'wrong' | 'solution';
+
+function RetryPanel({
+  ply, state, triedSan, bestSan, onShowSolution, onDone,
+}: {
+  ply:            Ply;
+  state:          RetryState;
+  triedSan:       string | null;
+  bestSan:        string | null;
+  onShowSolution: () => void;
+  onDone:         () => void;
+}) {
+  const side = ply.color === 'w' ? 'White' : 'Black';
+  const color =
+    state === 'correct' ? 'var(--move-best)' : state === 'wrong' ? 'var(--move-blunder)' : 'var(--text-accent)';
+  return (
+    <div
+      className="shrink-0"
+      role="status"
+      aria-live="polite"
+      style={{
+        margin: '8px 12px', padding: '10px 12px', borderRadius: 8,
+        backgroundColor: 'var(--bg-tertiary)',
+        border: `1px solid color-mix(in srgb, ${color} 40%, transparent)`,
+        boxShadow: `inset 3px 0 0 ${color}`,
+      }}
+    >
+      <div className="flex items-center gap-2" style={{ color, fontWeight: 700, fontSize: 14 }}>
+        {(state === 'correct' || state === 'solution') && <Check className="w-4 h-4" strokeWidth={3} />}
+        {state === 'wrong' && <XIcon className="w-4 h-4" strokeWidth={3} />}
+        {state === 'checking' && (
+          <span className="w-3.5 h-3.5 border-2 border-t-transparent rounded-full animate-spin" style={{ borderColor: 'var(--text-secondary)', borderTopColor: 'transparent' }} />
+        )}
+        <span>
+          {state === 'waiting'  && `Find a better move for ${side}`}
+          {state === 'checking' && `Checking ${triedSan ?? ''}…`}
+          {state === 'correct'  && `${triedSan} is correct!`}
+          {state === 'wrong'    && `${triedSan} isn't it. Try again`}
+          {state === 'solution' && `The best move was ${bestSan}`}
+        </span>
+      </div>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+        {state === 'correct'
+          ? (triedSan === bestSan ? 'That is the engine’s top move.' : `Engine’s top choice was ${bestSan}, but yours is just as good.`)
+          : state === 'solution'
+            ? `Instead of ${ply.san}.`
+            : `Move a piece to try something better than ${ply.san}.`}
       </p>
-      <div className="flex gap-2">
-        <button
-          className="btn-primary"
-          style={{ fontSize: 11, padding: '4px 10px', opacity: hasBestMove ? 1 : 0.4 }}
-          onClick={onBestMove}
-          disabled={!hasBestMove}
-        >
-          Best Move
+      <div className="flex gap-1.5 mt-2">
+        {state !== 'correct' && state !== 'solution' && (
+          <button className="btn-secondary" style={{ fontSize: 11, padding: '4px 10px' }} onClick={onShowSolution}>
+            Show solution
+          </button>
+        )}
+        <button className="btn-primary" style={{ fontSize: 11, padding: '4px 10px' }} onClick={onDone}>
+          {state === 'correct' || state === 'solution' ? 'Continue' : 'Cancel'}
         </button>
       </div>
     </div>
@@ -878,38 +766,26 @@ function MoveFeedback({
 // ── Engine lines ─────────────────────────────────────────────────────────────
 
 interface EngineLinesProps {
-  plyEval:    PlyEval | null;
+  fen:        string;
+  plyEval:    PositionEval | null;
   isAnalyzed: boolean;
   expanded:   boolean;
   onToggle:   () => void;
 }
 
-function EngineLines({ plyEval, isAnalyzed, expanded, onToggle }: EngineLinesProps) {
-  const score        = plyEval?.normalizedScore;
-  const pvSan        = plyEval?.pvSan ?? [];
-  const bestMove     = pvSan[0] ?? null;
-  const continuation = pvSan.slice(1, 6);
-
-  const scoreColor =
-    score === undefined  ? 'var(--text-secondary)'
-    : score > 50  ? 'var(--move-best)'
-    : score < -50 ? 'var(--move-blunder)'
-    : 'var(--text-secondary)';
+function EngineLines({ fen, plyEval, isAnalyzed, expanded, onToggle }: EngineLinesProps) {
+  const lines = useMemo(
+    () => (plyEval?.lines ?? []).map((l) => ({ score: l.score, san: pvToSan(fen, l.pv, 7) })),
+    [fen, plyEval],
+  );
 
   return (
-    <div
-      className="shrink-0"
-      style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}
-    >
-      {/* Section header */}
+    <div className="shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
       <div className="flex items-center justify-between px-3 py-2">
         <span
           style={{
-            fontSize: 11,
-            fontWeight: 600,
-            letterSpacing: '0.08em',
-            textTransform: 'uppercase',
-            color: 'var(--text-secondary)',
+            fontSize: 11, fontWeight: 600, letterSpacing: '0.08em',
+            textTransform: 'uppercase', color: 'var(--text-secondary)',
           }}
         >
           Engine
@@ -926,59 +802,45 @@ function EngineLines({ plyEval, isAnalyzed, expanded, onToggle }: EngineLinesPro
       </div>
 
       {expanded && (
-        <div className="px-3 pb-3">
+        <div className="px-3 pb-3 flex flex-col gap-1.5">
           {!isAnalyzed || !plyEval ? (
             <p style={{ fontSize: 12, color: 'var(--text-secondary)', opacity: 0.5 }}>
               {isAnalyzed ? 'No engine data.' : 'Analyzing…'}
             </p>
+          ) : lines.length === 0 ? (
+            <p style={{ fontSize: 12, color: 'var(--text-secondary)', opacity: 0.6 }}>
+              Game over · {formatEvalLabel(plyEval.score)}
+            </p>
           ) : (
             <>
-              <div className="flex items-baseline gap-2.5">
-                {/* Eval score */}
-                <span
-                  className="shrink-0 tabular-nums"
-                  style={{
-                    fontFamily: '"Roboto Mono", monospace',
-                    fontSize: 13,
-                    fontWeight: 700,
-                    color: scoreColor,
-                    minWidth: 44,
-                  }}
-                >
-                  {score !== undefined ? formatEvalLabel(score) : '—'}
-                </span>
-
-                {/* PV: bold best move + muted continuation */}
-                <div
-                  style={{
-                    fontFamily: '"Roboto Mono", monospace',
-                    fontSize: 12,
-                    lineHeight: 1.5,
-                    wordBreak: 'break-word',
-                    minWidth: 0,
-                    flex: 1,
-                  }}
-                >
-                  {bestMove ? (
-                    <>
-                      <span style={{ fontWeight: 700, color: 'var(--text-accent)' }}>
-                        {bestMove}
-                      </span>
-                      {continuation.length > 0 && (
-                        <span style={{ color: 'var(--text-secondary)' }}>
-                          {' '}{continuation.join(' ')}
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <span style={{ color: 'var(--text-secondary)', opacity: 0.5 }}>—</span>
-                  )}
+              {lines.map((line, k) => (
+                <div key={k} className="flex items-baseline gap-2.5">
+                  <span
+                    className="shrink-0 tabular-nums text-center"
+                    style={{
+                      fontFamily: '"Roboto Mono", monospace', fontSize: 12, fontWeight: 700,
+                      minWidth: 46, padding: '1px 4px', borderRadius: 3,
+                      backgroundColor: line.score >= 0 ? '#f4f1ec' : '#1c1a18',
+                      color: line.score >= 0 ? '#1c1a18' : '#f4f1ec',
+                    }}
+                  >
+                    {formatEvalLabel(line.score)}
+                  </span>
+                  <div
+                    style={{
+                      fontFamily: '"Roboto Mono", monospace', fontSize: 12, lineHeight: 1.5,
+                      wordBreak: 'break-word', minWidth: 0, flex: 1,
+                    }}
+                  >
+                    <span style={{ fontWeight: 700, color: 'var(--text-accent)' }}>{line.san[0] ?? '—'}</span>
+                    {line.san.length > 1 && (
+                      <span style={{ color: 'var(--text-secondary)' }}> {line.san.slice(1).join(' ')}</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-
-              {/* Footer: depth + engine name */}
-              <p style={{ fontSize: 10, color: 'var(--text-secondary)', opacity: 0.4, marginTop: 6 }}>
-                Depth: {DEPTH} · Stockfish 18
+              ))}
+              <p style={{ fontSize: 10, color: 'var(--text-secondary)', opacity: 0.4, marginTop: 4 }}>
+                Depth: {plyEval.depth || REVIEW_DEPTH} · Stockfish 18
               </p>
             </>
           )}
@@ -1039,19 +901,29 @@ function EmptyState({ engineError }: { engineError: string | null }) {
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function Analyzer() {
-  const { games, selectedGame, selectGame, username } = useChessGamesContext();
+  const { games, selectedGame, selectGame, username, profile } = useChessGamesContext();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [plies,                setPlies]                = useState<Ply[]>([]);
   const [fens,                 setFens]                 = useState<string[]>([]);
-  const [evals,                setEvals]                = useState<(PlyEval | null)[]>([]);
+  const [evals,                setEvals]                = useState<(PositionEval | null)[]>([]);
   const [currentPly,           setCurrentPly]           = useState(0);
   const [isAnalyzing,          setIsAnalyzing]          = useState(false);
+  const [fromCache,            setFromCache]            = useState(false);
   const [analysisDone,         setAnalysisDone]         = useState(0);
   const [analysisTotal,        setAnalysisTotal]        = useState(0);
   const [engineError,          setEngineError]          = useState<string | null>(null);
   const [leftOpen,             setLeftOpen]             = useState(true);
   const [flipped,              setFlipped]              = useState(false);
   const [opening,              setOpening]              = useState<string | null>(null);
+  const [clocks,               setClocks]               = useState<(number | null)[]>([]);
+  const [initialClock,         setInitialClock]         = useState<number | null>(null);
+  const [termination,          setTermination]          = useState<string | null>(null);
+  // Retry mode: replay the position before a mistake and look for a better move
+  const [retry,                setRetry]                = useState<{
+    ply: number; fen: string; state: RetryState; triedSan: string | null; lastMove: [string, string] | null;
+  } | null>(null);
+  const [retryLegal,           setRetryLegal]           = useState<Move[]>([]);
   const [boardTheme,           setBoardTheme]           = useState<BoardTheme>(loadSavedTheme);
   const [themePickerOpen,      setThemePickerOpen]      = useState(false);
   const [pieceSet,             setPieceSetState]        = useState(loadSavedPieceSet);
@@ -1061,8 +933,21 @@ export default function Analyzer() {
   const [activeExplanationPly, setActiveExplanationPly] = useState<number | null>(null);
   const [showEngineLines,      setShowEngineLines]      = useState(true);
   const [showBestMoveFor,      setShowBestMoveFor]      = useState<number | null>(null);
+  const [panelTab,             setPanelTab]             = useState<'report' | 'analysis'>('report');
 
   const cancelRef       = useRef(0);
+
+  // Classifications are computed once the whole game has been evaluated
+  // (each move needs the evals before and after it, plus the 2nd-best line).
+  const analysisComplete = !isAnalyzing && plies.length > 0;
+  const analysis = useMemo(
+    () => (analysisComplete && selectedGame ? classifyGame(plies, evals, ratingOpts(selectedGame)) : []),
+    [analysisComplete, plies, evals, selectedGame],
+  );
+  const summary = useMemo(
+    () => (analysis.length > 0 ? summarizeGame(plies, evals, analysis) : null),
+    [plies, evals, analysis],
+  );
   const themePickerRef  = useRef<HTMLDivElement>(null);
   const piecePickerRef  = useRef<HTMLDivElement>(null);
 
@@ -1097,57 +982,81 @@ export default function Analyzer() {
   // ── Game selection ──────────────────────────────────────────────────────────
 
   const handleSelectGame = useCallback(
-    async (game: ParsedGame) => {
-      if (engineError) return;
+    async (game: ParsedGame, jumpToPly?: number) => {
       selectGame(game);
 
       const token = ++cancelRef.current;
-      const { plies: newPlies, fens: newFens, opening: newOpening } = parsePlies(game.pgn);
+      const parsed = parsePlies(game.pgn);
+      const { plies: newPlies, fens: newFens } = parsed;
 
       setPlies(newPlies);
       setFens(newFens);
-      setOpening(newOpening);
+      setOpening(parsed.opening ?? game.openingName ?? detectOpening(newPlies.map((p) => p.san)));
+      setClocks(parsed.clocks);
+      setInitialClock(parsed.initialClock);
+      setTermination(parsed.termination ?? game.termination ?? null);
+      setRetry(null);
       setEvals(new Array(newFens.length).fill(null));
-      setCurrentPly(0);
+      setCurrentPly(jumpToPly ?? 0);
       setIsAnalyzing(true);
+      setFromCache(false);
       setAnalysisDone(0);
       setAnalysisTotal(newFens.length);
       setExplanations({});
       setActiveExplanationPly(null);
       setLoadingExplainPly(null);
+      setShowBestMoveFor(null);
+      setPanelTab(jumpToPly !== undefined ? 'analysis' : 'report');
+      // Like chess.com, review from the user's side of the board
+      setFlipped(!!username && game.black.toLowerCase() === username.toLowerCase());
 
-      const acc: (PlyEval | null)[] = new Array(newFens.length).fill(null);
-
-      for (let i = 0; i < newFens.length; i++) {
-        if (cancelRef.current !== token) return;
-        try {
-          const result = await evaluatePosition(newFens[i], DEPTH);
-          if (cancelRef.current !== token) return;
-
-          // Convert UCI pv moves to SAN for display
-          const pvSan: string[] = [];
-          try {
-            const pvChess = new Chess();
-            pvChess.load(newFens[i]);
-            for (const uci of result.pv.slice(0, 7)) {
-              const m = pvChess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] ?? undefined });
-              if (!m) break;
-              pvSan.push(m.san);
-            }
-          } catch { /* leave pvSan empty */ }
-
-          acc[i] = { normalizedScore: result.score, bestMove: result.bestMove, pvSan };
-          setEvals([...acc]);
-          setAnalysisDone(i + 1);
-        } catch (err) {
-          console.error(`Eval failed at position ${i}:`, err);
-        }
+      // Reuse saved analysis (from an earlier review or the brilliant scanner)
+      // so the classifications match what the Brilliants page shows.
+      const cached = await getCachedAnalysis(game.id);
+      if (cancelRef.current !== token) return;
+      if (cached && cached.evals.length === newFens.length && cached.evals.every(Boolean)) {
+        setEvals(cached.evals);
+        setAnalysisDone(newFens.length);
+        setFromCache(true);
+        setIsAnalyzing(false);
+        return;
       }
 
-      if (cancelRef.current === token) setIsAnalyzing(false);
+      if (engineError) {
+        setIsAnalyzing(false);
+        return;
+      }
+
+      const result = await analyzePositions(mainEngine, newFens, {
+        depth: REVIEW_DEPTH,
+        isCancelled: () => cancelRef.current !== token,
+        onPosition: (i, ev) => {
+          if (cancelRef.current !== token) return;
+          setEvals([...ev]);
+          setAnalysisDone(i + 1);
+        },
+      });
+      if (!result || cancelRef.current !== token) return;
+
+      setIsAnalyzing(false);
+      if (!game.id.startsWith('playground-') && result.every(Boolean)) {
+        void saveAnalysis(game, newPlies, result, REVIEW_DEPTH);
+      }
     },
-    [selectGame, engineError],
+    [selectGame, engineError, username],
   );
+
+  // ── Deep link: /analyzer?game=<id>&ply=<index> (from the Brilliants page) ────
+
+  useEffect(() => {
+    const gameId = searchParams.get('game');
+    if (!gameId || games.length === 0) return;
+    const game = games.find((g) => g.id === gameId);
+    const plyParam = parseInt(searchParams.get('ply') ?? '', 10);
+    setSearchParams({}, { replace: true });
+    if (!game) return;
+    void handleSelectGame(game, Number.isFinite(plyParam) ? plyParam + 1 : undefined);
+  }, [searchParams, games, handleSelectGame, setSearchParams]);
 
   // ── Playground game auto-load ────────────────────────────────────────────────
 
@@ -1187,30 +1096,15 @@ export default function Analyzer() {
       setActiveExplanationPly(plyIdx);
 
       const ply         = plies[plyIdx];
-      const { classification } = classifyPly(evals, plyIdx, ply.color);
-      const bestMoveUci = evals[plyIdx]?.bestMove ?? '';
-
-      // Convert UCI best move to SAN for a more readable prompt
-      let bestMoveSan = bestMoveUci;
-      if (bestMoveUci.length >= 4) {
-        try {
-          const chess = new Chess();
-          chess.load(ply.fenBefore);
-          const m = chess.move({
-            from: bestMoveUci.slice(0, 2),
-            to:   bestMoveUci.slice(2, 4),
-            promotion: bestMoveUci[4] ?? undefined,
-          });
-          if (m) bestMoveSan = m.san;
-        } catch { /* leave as UCI */ }
-      }
+      const a           = analysis[plyIdx];
+      const bestMoveSan = a?.bestSan ?? a?.bestUci ?? '';
 
       try {
         const text = await explainMove({
           fen:            ply.fenBefore,
           movePlayed:     ply.san,
           bestMove:       bestMoveSan,
-          classification: classification ?? 'inaccuracy',
+          classification: a?.classification ?? 'inaccuracy',
           playerColor:    ply.color === 'w' ? 'white' : 'black',
           moveNumber:     ply.moveNumber,
         });
@@ -1221,13 +1115,17 @@ export default function Analyzer() {
 
       setLoadingExplainPly(null);
     },
-    [plies, evals, explanations],
+    [plies, analysis, explanations],
   );
 
   // ── Keyboard navigation ─────────────────────────────────────────────────────
 
   const goTo = useCallback(
-    (idx: number) => setCurrentPly(Math.max(0, Math.min(idx, fens.length - 1))),
+    (idx: number) => {
+      setCurrentPly(Math.max(0, Math.min(idx, fens.length - 1)));
+      setPanelTab('analysis');
+      setRetry(null);
+    },
     [fens.length],
   );
 
@@ -1238,6 +1136,7 @@ export default function Analyzer() {
       if (e.key === 'ArrowRight') goTo(currentPly + 1);
       if (e.key === 'Home')       goTo(0);
       if (e.key === 'End')        goTo(fens.length - 1);
+      if (e.key === 'f' || e.key === 'F') setFlipped((f) => !f);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -1248,11 +1147,171 @@ export default function Analyzer() {
     setActiveExplanationPly(null);
   }, [currentPly]);
 
+  // ── Move sounds while stepping through the game ─────────────────────────────
+
+  const prevPlyRef = useRef(0);
+  useEffect(() => {
+    const prev = prevPlyRef.current;
+    prevPlyRef.current = currentPly;
+    if (currentPly === prev + 1 && plies[currentPly - 1]) playMoveSound(plies[currentPly - 1].san);
+    else if (currentPly === prev - 1) playSound('move');
+  }, [currentPly, plies]);
+
+  // ── Retry ────────────────────────────────────────────────────────────────────
+
+  const retryTokenRef = useRef(0);
+  const [retrySelected, setRetrySelected] = useState<string | null>(null);
+
+  const startRetry = useCallback((plyIdx: number) => {
+    const ply = plies[plyIdx];
+    if (!ply) return;
+    retryTokenRef.current++;
+    setShowBestMoveFor(null);
+    setActiveExplanationPly(null);
+    setRetrySelected(null);
+    setRetryLegal([]);
+    setRetry({
+      ply: plyIdx, fen: ply.fenBefore, state: 'waiting', triedSan: null,
+      lastMove: plyIdx > 0 ? [plies[plyIdx - 1].from, plies[plyIdx - 1].to] : null,
+    });
+  }, [plies]);
+
+  const endRetry = useCallback(() => {
+    retryTokenRef.current++;
+    setRetry(null);
+    setRetrySelected(null);
+    setRetryLegal([]);
+  }, []);
+
+  const showRetrySolution = useCallback(() => {
+    if (!retry) return;
+    const ply = plies[retry.ply];
+    const best = analysis[retry.ply]?.bestUci;
+    if (!best) return;
+    const c = new Chess(ply.fenBefore);
+    try {
+      const m = c.move({ from: best.slice(0, 2), to: best.slice(2, 4), promotion: best[4] ?? undefined });
+      retryTokenRef.current++;
+      playMoveSound(m.san);
+      setRetry({ ...retry, fen: c.fen(), state: 'solution', triedSan: m.san, lastMove: [m.from, m.to] });
+    } catch { /* ignore */ }
+  }, [retry, plies, analysis]);
+
+  const handleRetryMove = useCallback((from: string, to: string): boolean => {
+    if (!retry || retry.state === 'checking' || retry.state === 'correct' || retry.state === 'solution') return false;
+    const ply = plies[retry.ply];
+    const a   = analysis[retry.ply];
+    const c   = new Chess(ply.fenBefore);
+    let m: Move;
+    try {
+      m = c.move({ from, to, promotion: 'q' });
+    } catch {
+      return false;
+    }
+    playMoveSound(m.san);
+    setRetrySelected(null);
+    setRetryLegal([]);
+
+    const token = ++retryTokenRef.current;
+    const uci   = moveToUci(m);
+    const base  = { ...retry, fen: c.fen(), triedSan: m.san, lastMove: [m.from, m.to] as [string, string] };
+
+    const markWrong = () => {
+      playSound('illegal');
+      setRetry({ ...base, state: 'wrong' });
+      // Put the position back so the user can try again
+      setTimeout(() => {
+        if (retryTokenRef.current !== token) return;
+        setRetry((r) => r && { ...r, fen: ply.fenBefore, lastMove: retry.lastMove });
+      }, 900);
+    };
+
+    if (a && uci === a.bestUci) {
+      setRetry({ ...base, state: 'correct' });
+      return true;
+    }
+    if (uci === ply.uci || !a) {
+      markWrong();
+      return true;
+    }
+
+    // Not the engine's first choice: accept it if it's about as good. The 2nd
+    // engine line from the review is the fairest comparison (same search);
+    // otherwise evaluate it now. 3% allows for shallow-search noise.
+    const TOLERANCE = 3;
+    const toMoverWin = (cp: number) => (ply.color === 'w' ? winPct(cp) : 100 - winPct(cp));
+    const second = evals[retry.ply]?.lines[1];
+    if (second && second.uci === uci) {
+      if (a.winBefore - toMoverWin(second.score) <= TOLERANCE) setRetry({ ...base, state: 'correct' });
+      else markWrong();
+      return true;
+    }
+    setRetry({ ...base, state: 'checking' });
+    void mainEngine.evaluate(c.fen(), 14).then((res) => {
+      if (retryTokenRef.current !== token) return;
+      if (a.winBefore - toMoverWin(res.score) <= TOLERANCE) setRetry({ ...base, state: 'correct' });
+      else markWrong();
+    }).catch(() => {
+      if (retryTokenRef.current === token) markWrong();
+    });
+    return true;
+  }, [retry, plies, analysis, evals]);
+
+  const retryChess = useMemo(() => {
+    if (!retry || retry.state !== 'waiting' && retry.state !== 'wrong') return null;
+    try { return new Chess(retry.fen); } catch { return null; }
+  }, [retry]);
+
+  const handleRetryDragBegin = useCallback((square: string) => {
+    if (!retryChess) return;
+    setRetrySelected(square);
+    setRetryLegal(retryChess.moves({ square: square as Square, verbose: true }));
+  }, [retryChess]);
+
+  const handleRetrySquareClick = useCallback((square: string) => {
+    if (!retryChess) return;
+    if (retrySelected && retryLegal.some((m) => m.to === square)) {
+      handleRetryMove(retrySelected, square);
+      return;
+    }
+    const piece = retryChess.get(square as Square);
+    if (piece && piece.color === retryChess.turn()) {
+      setRetrySelected(square);
+      setRetryLegal(retryChess.moves({ square: square as Square, verbose: true }));
+    } else {
+      setRetrySelected(null);
+      setRetryLegal([]);
+    }
+  }, [retryChess, retrySelected, retryLegal, handleRetryMove]);
+
   // ── Derived ──────────────────────────────────────────────────────────────────
 
   const currentFen      = fens[currentPly] ?? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
   const currentEval     = evals[currentPly];
-  const analysisComplete = !isAnalyzing && plies.length > 0;
+  const currentAnalysis = currentPly > 0 ? analysis[currentPly - 1] ?? null : null;
+  const showReport      = panelTab === 'report' && !!summary;
+
+  // While retrying, the board shows the retry position instead of the game
+  const boardFen  = retry ? retry.fen : currentFen;
+  const material  = useMemo(() => materialFromFen(boardFen), [boardFen]);
+  const hasClocks = clocks.some((c) => c !== null);
+  const clockFor  = (color: 'w' | 'b'): number | null => {
+    for (let i = currentPly - 1; i >= 0; i--) if (plies[i]?.color === color) return clocks[i] ?? null;
+    return initialClock;
+  };
+  const sideToMove = boardFen.split(' ')[1] as 'w' | 'b';
+
+  // Summary rows: jump to the next move of that class (cycles through the game)
+  const findNext = useCallback((c: MoveClass) => {
+    const n = analysis.length;
+    for (let k = 1; k <= n; k++) {
+      const idx = (currentPly - 1 + k + n) % n;
+      if (analysis[idx]?.classification === c) {
+        setCurrentPly(idx + 1);
+        return;
+      }
+    }
+  }, [analysis, currentPly]);
 
   // Yellow highlight on the from/to squares of the last played move
   const lastMoveSquares = useMemo((): [string, string] | null => {
@@ -1266,10 +1325,10 @@ export default function Analyzer() {
     if (currentPly === 0) return null;
     const ply = plies[currentPly - 1];
     if (!ply) return null;
-    const { classification } = classifyPly(evals, currentPly - 1, ply.color);
-    if (classification !== 'blunder' && classification !== 'mistake') return null;
-    return { square: ply.to, classification };
-  }, [currentPly, plies, evals]);
+    const a = analysis[currentPly - 1];
+    if (!a) return null;
+    return { square: ply.to, classification: a.classification };
+  }, [currentPly, plies, analysis]);
 
   // Show best-move arrow when explanation is active OR "Best Move" button was pressed.
   // Graduation cap (activeExplanationPly) navigates to the ply and requires an exact match.
@@ -1278,17 +1337,43 @@ export default function Analyzer() {
   const bestMoveArrow = useMemo(() => {
     if (activeExplanationPly !== null) {
       if (currentPly !== activeExplanationPly) return null;
-      const uci = evals[activeExplanationPly]?.bestMove;
+      const uci = evals[activeExplanationPly]?.lines[0]?.uci;
       if (!uci || uci.length < 4) return null;
       return { from: uci.slice(0, 2), to: uci.slice(2, 4) };
     }
     if (showBestMoveFor !== null && currentPly === showBestMoveFor + 1) {
-      const uci = evals[showBestMoveFor]?.bestMove;
+      const uci = evals[showBestMoveFor]?.lines[0]?.uci;
       if (!uci || uci.length < 4) return null;
       return { from: uci.slice(0, 2), to: uci.slice(2, 4) };
     }
     return null;
   }, [activeExplanationPly, showBestMoveFor, currentPly, evals]);
+
+  function renderPlayerBar(color: 'w' | 'b') {
+    if (!selectedGame) return null;
+    const name   = color === 'w' ? selectedGame.white : selectedGame.black;
+    const rating = color === 'w' ? selectedGame.whiteRating : selectedGame.blackRating;
+    const isUser = !!username && username.toLowerCase() === name.toLowerCase();
+    return (
+      <PlayerBar
+        name={name}
+        rating={rating}
+        color={color}
+        isUser={isUser}
+        avatarUrl={isUser ? profile?.avatar : undefined}
+        title={isUser ? profile?.title : undefined}
+        captured={material.captured[color]}
+        lead={material.lead[color]}
+        clock={hasClocks ? clockFor(color) : undefined}
+        active={hasClocks && sideToMove === color && currentPly < plies.length}
+        extra={isUser ? (
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0" style={{ backgroundColor: 'var(--brand-green)', color: '#fff' }}>
+            You
+          </span>
+        ) : undefined}
+      />
+    );
+  }
 
   if (games.length === 0) {
     return <EmptyState engineError={engineError} />;
@@ -1377,8 +1462,9 @@ export default function Analyzer() {
             never overflows the available height */}
         <div className="flex flex-col w-full mx-auto" style={{ maxWidth: boardAreaMaxWidth }}>
 
-          {/* Theme + Piece pickers — top-right of the board area */}
+          {/* Sound + Theme + Piece pickers — top-right of the board area */}
           <div className="flex justify-end mb-1 gap-1">
+            <SoundToggle />
 
             {/* Piece set picker */}
             <div className="relative" ref={piecePickerRef}>
@@ -1497,42 +1583,40 @@ export default function Analyzer() {
             </div>
           </div>
 
-          {/* Top nameplate — opponent when white is at bottom, self when flipped */}
-          {selectedGame && (
-            <PlayerNameplate
-              name={flipped ? selectedGame.white : selectedGame.black}
-              rating={flipped ? selectedGame.whiteRating : selectedGame.blackRating}
-              color={flipped ? 'white' : 'black'}
-              isUser={username.toLowerCase() === (flipped ? selectedGame.white : selectedGame.black).toLowerCase()}
-            />
-          )}
+          {/* Top player bar — opponent when white is at bottom, self when flipped */}
+          {selectedGame && renderPlayerBar(flipped ? 'w' : 'b')}
 
           {/* Eval bar (vertical, 20px) + Board side by side */}
           <div className="flex items-stretch gap-1.5">
-            <EvalBar score={currentEval?.normalizedScore} />
+            <EvalBar score={currentEval?.score} flipped={flipped} />
             <div className="flex-1">
               <ChessBoard
-                fen={currentFen}
-                bestMoveArrow={bestMoveArrow}
+                fen={boardFen}
+                bestMoveArrow={retry ? null : bestMoveArrow}
                 darkSquareStyle={{ backgroundColor: boardTheme.dark }}
                 lightSquareStyle={{ backgroundColor: boardTheme.light }}
                 boardOrientation={flipped ? 'black' : 'white'}
-                lastMoveSquares={lastMoveSquares}
-                classificationBadge={classificationBadge}
+                lastMoveSquares={retry ? retry.lastMove : lastMoveSquares}
+                classificationBadge={
+                  retry
+                    ? (retry.state === 'correct' || retry.state === 'solution') && retry.lastMove
+                      ? { square: retry.lastMove[1], classification: 'best' }
+                      : null
+                    : classificationBadge
+                }
                 pieces={pieceSet.pieces}
+                onMove={retryChess ? handleRetryMove : undefined}
+                onDragBegin={retryChess ? handleRetryDragBegin : undefined}
+                onDragEnd={retryChess ? () => { setRetrySelected(null); setRetryLegal([]); } : undefined}
+                onSquareClick={retryChess ? handleRetrySquareClick : undefined}
+                selectedSquare={retry ? retrySelected : null}
+                legalMoveSquares={retry ? retryLegal.map((m) => ({ square: m.to, isCapture: !!m.captured })) : undefined}
               />
             </div>
           </div>
 
-          {/* Bottom nameplate — self when white is at bottom, opponent when flipped */}
-          {selectedGame && (
-            <PlayerNameplate
-              name={flipped ? selectedGame.black : selectedGame.white}
-              rating={flipped ? selectedGame.blackRating : selectedGame.whiteRating}
-              color={flipped ? 'black' : 'white'}
-              isUser={username.toLowerCase() === (flipped ? selectedGame.black : selectedGame.white).toLowerCase()}
-            />
-          )}
+          {/* Bottom player bar — self when white is at bottom, opponent when flipped */}
+          {selectedGame && renderPlayerBar(flipped ? 'b' : 'w')}
 
           {/* Navigation controls */}
           <div
@@ -1546,7 +1630,7 @@ export default function Analyzer() {
               style={{ color: 'var(--text-secondary)', minWidth: 48, textAlign: 'right' }}
               aria-live="polite"
             >
-              {currentEval ? formatScore(currentEval.normalizedScore) : ''}
+              {currentEval ? formatScore(currentEval.score) : ''}
             </span>
 
             {[
@@ -1594,6 +1678,7 @@ export default function Analyzer() {
           {plies.length > 0 && (
             <EvalGraph
               evals={evals}
+              analysis={analysis}
               plies={plies}
               currentPly={currentPly}
               onJump={goTo}
@@ -1604,7 +1689,8 @@ export default function Analyzer() {
           {isAnalyzing && (
             <div role="status" aria-live="polite" className="mt-2">
               <div className="flex justify-between text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
-                <span>Analyzing… {analysisDone}/{analysisTotal}</span>
+                <span>Reviewing game… {analysisDone}/{analysisTotal} positions</span>
+                <span className="tabular-nums">Depth {REVIEW_DEPTH}</span>
               </div>
               <div
                 className="h-1 rounded-full overflow-hidden"
@@ -1642,20 +1728,93 @@ export default function Analyzer() {
         >
           <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
 
-            {analysisComplete && selectedGame && (
-              <AccuracyPanel
-                plies={plies}
-                evals={evals}
-                white={{ name: selectedGame.white, rating: selectedGame.whiteRating }}
-                black={{ name: selectedGame.black, rating: selectedGame.blackRating }}
-                username={username}
+            {/* Panel header: Report / Analysis tabs (chess.com review flow) */}
+            <div
+              className="shrink-0 flex items-center justify-between px-2"
+              style={{ height: 42, borderBottom: '1px solid rgba(255,255,255,0.06)' }}
+            >
+              <div role="tablist" aria-label="Game review view" className="flex items-center gap-1">
+                <span className="flex items-center gap-1.5 pl-1 pr-2">
+                  <ClassificationIcon c="best" size={18} title={false} />
+                  <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-accent)' }}>Game Review</span>
+                </span>
+                {summary && (['report', 'analysis'] as const).map((t) => (
+                  <button
+                    key={t}
+                    role="tab"
+                    aria-selected={showReport === (t === 'report')}
+                    onClick={() => setPanelTab(t)}
+                    className="px-2 py-1 rounded text-xs font-semibold transition-colors cursor-pointer"
+                    style={{
+                      backgroundColor: showReport === (t === 'report') ? 'rgba(82,176,68,0.16)' : 'transparent',
+                      color: showReport === (t === 'report') ? 'var(--brand-green)' : 'var(--text-secondary)',
+                      boxShadow: showReport === (t === 'report') ? '0 0 0 1px rgba(82,176,68,0.25)' : 'none',
+                    }}
+                  >
+                    {t === 'report' ? 'Report' : 'Moves'}
+                  </button>
+                ))}
+              </div>
+              {fromCache && (
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', opacity: 0.6 }} title="Loaded from saved analysis">
+                  saved
+                </span>
+              )}
+            </div>
+
+            {showReport && summary && selectedGame && (
+              <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
+                <ReviewSummary
+                  summary={summary}
+                  termination={termination}
+                  white={{ name: selectedGame.white, rating: selectedGame.whiteRating }}
+                  black={{ name: selectedGame.black, rating: selectedGame.blackRating }}
+                  username={username}
+                  onFind={(c) => { findNext(c); setPanelTab('analysis'); }}
+                />
+                <div className="p-3">
+                  <button
+                    className="btn-primary w-full text-sm"
+                    onClick={() => { setCurrentPly(currentPly === 0 ? 1 : currentPly); setPanelTab('analysis'); }}
+                  >
+                    Start Review
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: showReport ? 'none' : 'contents' }}>
+            {/* Retry panel replaces the coach bubble while retrying */}
+            {retry && plies[retry.ply] && (
+              <RetryPanel
+                ply={plies[retry.ply]}
+                state={retry.state}
+                triedSan={retry.triedSan}
+                bestSan={analysis[retry.ply]?.bestSan ?? (analysis[retry.ply] ? uciToSan(plies[retry.ply].fenBefore, analysis[retry.ply]!.bestUci) : null)}
+                onShowSolution={showRetrySolution}
+                onDone={endRetry}
+              />
+            )}
+
+            {/* Coach bubble for the current move */}
+            {!retry && currentAnalysis && currentPly > 0 && (
+              <CoachBubble
+                onRetry={() => startRetry(currentPly - 1)}
+                ply={plies[currentPly - 1]}
+                analysis={currentAnalysis}
+                evalAfter={currentEval?.score}
+                showingBest={showBestMoveFor === currentPly - 1}
+                onShowBest={() => {
+                  setActiveExplanationPly(null);
+                  setShowBestMoveFor(prev => (prev === currentPly - 1 ? null : currentPly - 1));
+                }}
               />
             )}
 
             <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
               <MoveTable
                 plies={plies}
-                evals={evals}
+                analysis={analysis}
                 currentPly={currentPly}
                 onJump={goTo}
                 openingName={opening}
@@ -1665,23 +1824,12 @@ export default function Analyzer() {
               />
 
               <EngineLines
+                fen={currentFen}
                 plyEval={currentEval ?? null}
                 isAnalyzed={analysisComplete}
                 expanded={showEngineLines}
                 onToggle={() => setShowEngineLines(o => !o)}
               />
-
-              {/* Move feedback — shown when a classified move is selected */}
-              {classificationBadge && analysisComplete && (
-                <MoveFeedback
-                  classification={classificationBadge.classification}
-                  hasBestMove={currentPly > 0 && !!evals[currentPly - 1]?.bestMove}
-                  onBestMove={() => {
-                    setActiveExplanationPly(null);
-                    setShowBestMoveFor(currentPly - 1);
-                  }}
-                />
-              )}
 
               {/* Coach Analysis — shown when graduation cap triggers AI explanation */}
               {activeExplanationPly !== null && (() => {
@@ -1730,6 +1878,7 @@ export default function Analyzer() {
               <p className="text-xs mt-2 mb-2 px-3 shrink-0" style={{ color: 'var(--text-secondary)', opacity: 0.45 }}>
                 AI explanations use the Gemini free tier (250 req/day).
               </p>
+            </div>
             </div>
 
           </div>
