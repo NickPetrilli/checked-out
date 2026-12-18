@@ -1,9 +1,14 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Chess } from 'chess.js';
-import type { Move, Square } from 'chess.js';
+import type { Move, Square, PieceSymbol } from 'chess.js';
 import { useNavigate } from 'react-router-dom';
-import { Lightbulb, Palette } from 'lucide-react';
+import { Lightbulb, Palette, Flag, Undo2, Eye, EyeOff } from 'lucide-react';
+import { defaultPieces } from 'react-chessboard';
 import ChessBoard from '../components/ChessBoard';
+import PlayerBar from '../components/PlayerBar';
+import SoundToggle from '../components/SoundToggle';
+import { materialFromFen } from '../utils/material';
+import { playMoveSound, playSound } from '../services/sounds';
 import { EvalBar, formatEvalLabel } from '../utils/evalBar';
 import { evaluateMultiPV, ensureEngineReady, destroyEngine, getBotMove } from '../services/stockfish';
 import type { MultiPVResult } from '../services/stockfish';
@@ -33,6 +38,8 @@ interface HistoryEntry {
 
 interface GameResult {
   message: string;
+  /** "by checkmate", "by stalemate", "by resignation"… */
+  reason: string;
   winner: 'player' | 'bot' | 'draw';
 }
 
@@ -61,21 +68,51 @@ function eloLabel(elo: number): string {
   return ELO_PRESETS.find(p => p.elo === elo)?.label ?? String(elo);
 }
 
+/** Why a drawn position is drawn, in Chess.com's wording. */
+function drawReason(chess: Chess): string {
+  if (chess.isStalemate())            return 'by stalemate';
+  if (chess.isInsufficientMaterial()) return 'by insufficient material';
+  if (chess.isThreefoldRepetition())  return 'by repetition';
+  if (chess.isDrawByFiftyMoves())     return 'by 50-move rule';
+  return '';
+}
+
 function determineGameResult(chess: Chess, playerColor: 'w' | 'b'): GameResult {
   if (chess.isCheckmate()) {
     const loser = chess.turn();
     return loser === playerColor
-      ? { message: 'Checkmate — Bot Wins', winner: 'bot' }
-      : { message: 'Checkmate — You Win! 🎉', winner: 'player' };
+      ? { message: 'Stockfish Won', reason: 'by checkmate', winner: 'bot' }
+      : { message: 'You Won!', reason: 'by checkmate', winner: 'player' };
   }
-  return { message: 'Draw', winner: 'draw' };
+  return { message: 'Draw', reason: drawReason(chess), winner: 'draw' };
 }
 
-function exportAsPgn(history: HistoryEntry[], playerColor: 'w' | 'b', elo: number): string {
+/** Game-over status for free play, e.g. "White won by checkmate" / "Draw by repetition". */
+function freePlayStatus(chess: Chess): string {
+  if (chess.isCheckmate()) return `${chess.turn() === 'w' ? 'Black' : 'White'} won by checkmate`;
+  return `Draw ${drawReason(chess)}`.trim();
+}
+
+const PROMOTION_PIECES: PieceSymbol[] = ['q', 'r', 'b', 'n'];
+const ASSIST_KEY = 'playground-assist';
+
+function exportAsPgn(history: HistoryEntry[], playerColor: 'w' | 'b', elo: number, result?: GameResult | null): string {
   const date = new Date().toISOString().split('T')[0].replace(/-/g, '.');
   const whiteName = playerColor === 'w' ? 'You' : `Stockfish (${elo})`;
   const blackName = playerColor === 'b' ? 'You' : `Stockfish (${elo})`;
-  let pgn = `[Event "Playground"]\n[Date "${date}"]\n[White "${whiteName}"]\n[Black "${blackName}"]\n\n`;
+  let pgnResult = '*';
+  let termination = '';
+  if (result) {
+    if (result.winner === 'draw') { pgnResult = '1/2-1/2'; termination = `Game drawn ${result.reason}`.trim(); }
+    else {
+      const whiteWon = (result.winner === 'player') === (playerColor === 'w');
+      pgnResult = whiteWon ? '1-0' : '0-1';
+      termination = `${whiteWon ? whiteName : blackName} won ${result.reason}`;
+    }
+  }
+  let pgn = `[Event "Playground"]\n[Date "${date}"]\n[White "${whiteName}"]\n[Black "${blackName}"]\n[Result "${pgnResult}"]\n`;
+  if (termination) pgn += `[Termination "${termination}"]\n`;
+  pgn += '\n';
   for (let i = 0; i < history.length; i += 2) {
     pgn += `${Math.floor(i / 2) + 1}. ${history[i].san}`;
     if (history[i + 1]) pgn += ` ${history[i + 1].san}`;
@@ -132,6 +169,8 @@ export default function Playground() {
   const [botThinking,     setBotThinking]    = useState(false);
   const [gameResult,      setGameResult]     = useState<GameResult | null>(null);
   const [colorPickerDone, setColorPickerDone] = useState(false);
+  const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string } | null>(null);
+  const [assist,          setAssistState]    = useState(() => localStorage.getItem(ASSIST_KEY) === 'on');
 
   // ── Refs ───────────────────────────────────────────────────────────────────
   const activeMoveRef   = useRef<HTMLButtonElement>(null);
@@ -189,6 +228,10 @@ export default function Playground() {
       : !isOver && !botThinking && !gameResult && turn === playerColor && cursor >= history.length;
 
   const showColorPicker  = playMode === 'bot' && !colorPickerDone && !botThinking;
+  // Like Chess.com's challenge mode: no engine help mid-game unless Assist is on
+  const gameInProgress = playMode === 'bot' && colorPickerDone && !gameResult && !isOver;
+  const engineVisible  = !gameInProgress || assist;
+  const material       = useMemo(() => materialFromFen(currentFen), [currentFen]);
   const showGameResult   = playMode === 'bot' && !!gameResult;
 
   // ── Effects ────────────────────────────────────────────────────────────────
@@ -258,8 +301,12 @@ export default function Playground() {
       const entry: HistoryEntry = { san: result.san, from: result.from, to: result.to, fen: c.fen() };
       setHistory(prev => [...prev, entry]);
       setCursor(prev => prev + 1);
+      playMoveSound(result.san);
 
-      if (c.isGameOver()) setGameResult(determineGameResult(c, pColor));
+      if (c.isGameOver()) {
+        setGameResult(determineGameResult(c, pColor));
+        if (!result.san.includes('#')) playSound('end');
+      }
     } finally {
       if (botMoveTokenRef.current === token) setBotThinking(false);
     }
@@ -268,12 +315,13 @@ export default function Playground() {
   // ── Core move logic ────────────────────────────────────────────────────────
 
   const makeMove = useCallback(
-    (from: string, to: string): string | null => {
+    (from: string, to: string, promotion: PieceSymbol = 'q'): string | null => {
       const c = new Chess();
       c.load(currentFen);
       try {
-        const result = c.move({ from, to, promotion: 'q' });
+        const result = c.move({ from, to, promotion });
         if (!result) return null;
+        playMoveSound(result.san);
         const entry: HistoryEntry = { san: result.san, from: result.from, to: result.to, fen: c.fen() };
         setHistory(prev => [...prev.slice(0, cursor), entry]);
         setCursor(cursor + 1);
@@ -292,9 +340,40 @@ export default function Playground() {
     if (playMode !== 'bot') return;
     const c = new Chess();
     c.load(newFen);
-    if (c.isGameOver()) { setGameResult(determineGameResult(c, pColor)); return; }
+    if (c.isGameOver()) {
+      setGameResult(determineGameResult(c, pColor));
+      if (!c.isCheckmate()) playSound('end');
+      return;
+    }
     if (c.turn() !== pColor) scheduleBotMove(newFen, pColor, elo);
   }, [playMode, scheduleBotMove]);
+
+  /** True if from→to is a pawn reaching the last rank (needs a promotion choice). */
+  const isPromotion = useCallback((from: string, to: string) => {
+    const piece = chess.get(from as Square);
+    if (!piece || piece.type !== 'p') return false;
+    if (!(to[1] === '8' || to[1] === '1')) return false;
+    return chess.moves({ square: from as Square, verbose: true }).some(m => m.to === to);
+  }, [chess]);
+
+  const tryMove = useCallback((from: string, to: string): boolean => {
+    if (isPromotion(from, to)) {
+      setPendingPromotion({ from, to });
+      setSelectedSquare(null);
+      setLegalMoves([]);
+      return false; // board snaps back; the picker completes the move
+    }
+    const newFen = makeMove(from, to);
+    if (newFen !== null) afterPlayerMove(newFen, playerColor, activeElo);
+    return newFen !== null;
+  }, [isPromotion, makeMove, afterPlayerMove, playerColor, activeElo]);
+
+  const completePromotion = useCallback((piece: PieceSymbol) => {
+    if (!pendingPromotion) return;
+    const newFen = makeMove(pendingPromotion.from, pendingPromotion.to, piece);
+    setPendingPromotion(null);
+    if (newFen !== null) afterPlayerMove(newFen, playerColor, activeElo);
+  }, [pendingPromotion, makeMove, afterPlayerMove, playerColor, activeElo]);
 
   // ── Drag handlers ──────────────────────────────────────────────────────────
 
@@ -336,8 +415,7 @@ export default function Playground() {
       if (selectedSquare) {
         const hit = legalMoves.find(m => m.to === square);
         if (hit) {
-          const newFen = makeMove(selectedSquare, square);
-          if (newFen !== null) afterPlayerMove(newFen, playerColor, activeElo);
+          tryMove(selectedSquare, square);
           return;
         }
       }
@@ -365,17 +443,15 @@ export default function Playground() {
       setSelectedSquare(null);
       setLegalMoves([]);
     },
-    [selectedSquare, legalMoves, chess, turn, playerCanMove, makeMove, afterPlayerMove, playMode, playerColor, activeElo],
+    [selectedSquare, legalMoves, chess, turn, playerCanMove, tryMove, playMode, playerColor],
   );
 
   const handleDragMove = useCallback(
     (from: string, to: string): boolean => {
       if (!playerCanMove) return false;
-      const newFen = makeMove(from, to);
-      if (newFen !== null) afterPlayerMove(newFen, playerColor, activeElo);
-      return newFen !== null;
+      return tryMove(from, to);
     },
-    [makeMove, afterPlayerMove, playerCanMove, playerColor, activeElo],
+    [tryMove, playerCanMove],
   );
 
   // ── Color selection ────────────────────────────────────────────────────────
@@ -383,6 +459,7 @@ export default function Playground() {
   const handleColorSelect = useCallback((color: 'w' | 'b') => {
     setPlayerColor(color);
     setColorPickerDone(true);
+    setFlipped(color === 'b'); // your pieces at the bottom, like Chess.com
     if (color === 'b') {
       scheduleBotMove(STARTING_FEN, 'b', activeElo);
     }
@@ -428,6 +505,8 @@ export default function Playground() {
     setGameResult(null);
     setColorPickerDone(false);
     setPlayerColor('w');
+    setFlipped(false);
+    setPendingPromotion(null);
     if (newMode !== undefined) setPlayMode(newMode);
     if (newElo  !== undefined) setActiveElo(newElo);
   }
@@ -435,6 +514,35 @@ export default function Playground() {
   function handleReset() {
     if (history.length > 0 && !window.confirm('Reset the board? All moves will be cleared.')) return;
     doReset(undefined, pendingBotElo);
+  }
+
+  function handleResign() {
+    if (!window.confirm('Resign this game?')) return;
+    botMoveTokenRef.current++;
+    setBotThinking(false);
+    setGameResult({ message: 'Stockfish Won', reason: 'by resignation', winner: 'bot' });
+    playSound('end');
+  }
+
+  /** Undo your last move (and the bot's reply), like Chess.com's takeback vs bots. */
+  function handleTakeback() {
+    if (botThinking || history.length === 0) return;
+    // Remove plies until it's the player's turn again with at least one player move undone
+    let n = history.length;
+    const colorAt = (i: number): 'w' | 'b' => (i % 2 === 0 ? 'w' : 'b');
+    if (colorAt(n - 1) !== playerColor) n--;      // drop the bot's reply
+    if (n > 0 && colorAt(n - 1) === playerColor) n--; // drop the player's move
+    setHistory(h => h.slice(0, n));
+    setCursor(n);
+    setGameResult(null);
+    setPendingPromotion(null);
+    playSound('move');
+  }
+
+  function setAssist(on: boolean) {
+    localStorage.setItem(ASSIST_KEY, on ? 'on' : 'off');
+    setAssistState(on);
+    setArrowUCI(null);
   }
 
   function handlePlayAgain() {
@@ -449,7 +557,7 @@ export default function Playground() {
   // ── Review Game ────────────────────────────────────────────────────────────
 
   function handleReviewGame() {
-    const pgn = exportAsPgn(history, playerColor, activeElo);
+    const pgn = exportAsPgn(history, playerColor, activeElo, gameResult);
     sessionStorage.setItem('playground-review-pgn', pgn);
     navigate('/analyzer');
   }
@@ -476,6 +584,48 @@ export default function Playground() {
   // Nameplate helpers (top = black when not flipped, white when flipped)
   const bottomColor: 'w' | 'b' = flipped ? 'b' : 'w';
   const topColor:    'w' | 'b' = flipped ? 'w' : 'b';
+
+  function renderPlayerBar(color: 'w' | 'b') {
+    const isBot = playMode === 'bot' && color !== playerColor;
+    const isYou = playMode === 'bot' && color === playerColor;
+    const thinking = isBot && botThinking;
+    return (
+      <PlayerBar
+        name={isBot ? 'Stockfish' : isYou ? 'You' : color === 'w' ? 'White' : 'Black'}
+        rating={isBot ? activeElo : undefined}
+        title={isBot ? 'BOT' : undefined}
+        color={color}
+        isUser={isYou}
+        captured={material.captured[color]}
+        lead={material.lead[color]}
+        extra={
+          <>
+            {isBot && (
+              <span className="text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>· {eloLabel(activeElo)}</span>
+            )}
+            {thinking && (
+              <span
+                aria-label="Bot is thinking"
+                className="shrink-0"
+                style={{
+                  marginLeft: 4, width: 12, height: 12, borderRadius: '50%',
+                  border: '2px solid rgba(255,255,255,0.15)', borderTopColor: 'var(--text-secondary)',
+                  display: 'inline-block', animation: 'spin 0.7s linear infinite',
+                }}
+              />
+            )}
+            {!isOver && !gameResult && turn === color && (playMode === 'freeplay' || colorPickerDone) && (
+              <span
+                aria-label="To move"
+                className="shrink-0 rounded-full"
+                style={{ width: 8, height: 8, marginLeft: 4, backgroundColor: 'var(--brand-green)', boxShadow: '0 0 6px var(--brand-green-glow)' }}
+              />
+            )}
+          </>
+        }
+      />
+    );
+  }
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
@@ -622,8 +772,9 @@ export default function Playground() {
             </div>
           )}
 
-          {/* Theme + Piece pickers — top-right above board */}
+          {/* Sound + Theme + Piece pickers — top-right above board */}
           <div className="flex justify-end mb-1 gap-1">
+            <SoundToggle />
 
             {/* Piece picker */}
             <div className="relative" ref={piecePickerRef}>
@@ -741,73 +892,14 @@ export default function Playground() {
             </div>
           </div>
 
-          {/* Top player nameplate (bot mode) */}
-          {playMode === 'bot' && colorPickerDone && (
-            <div className="flex items-center gap-2 px-1 mb-1">
-              {topColor !== playerColor ? (
-                /* Bot nameplate */
-                <>
-                  <div
-                    style={{
-                      width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
-                      backgroundColor: 'rgba(30,28,25,0.85)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      fontSize: 13, color: 'var(--text-secondary)',
-                    }}
-                    aria-hidden="true"
-                  >S</div>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                    Stockfish
-                  </span>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    · {activeElo} ({eloLabel(activeElo)})
-                  </span>
-                  {botThinking && turn === (playerColor === 'w' ? 'b' : 'w') && (
-                    <span
-                      aria-label="Bot is thinking"
-                      style={{
-                        marginLeft: 4,
-                        width: 12, height: 12, borderRadius: '50%',
-                        border: '2px solid rgba(255,255,255,0.15)',
-                        borderTopColor: 'var(--text-secondary)',
-                        display: 'inline-block',
-                        animation: 'spin 0.7s linear infinite',
-                        flexShrink: 0,
-                      }}
-                    />
-                  )}
-                </>
-              ) : (
-                /* Player nameplate at top (flipped) */
-                <>
-                  <div
-                    style={{
-                      width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
-                      backgroundColor: 'rgba(240,217,181,0.12)',
-                      border: '1px solid rgba(240,217,181,0.22)',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      fontSize: 13, color: 'var(--text-secondary)',
-                    }}
-                    aria-hidden="true"
-                  >Y</div>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-accent)' }}>You</span>
-                  <span
-                    style={{
-                      marginLeft: 2,
-                      padding: '1px 6px', borderRadius: 3,
-                      backgroundColor: 'var(--brand-green)', color: '#fff',
-                      fontSize: 11, fontWeight: 700,
-                    }}
-                  >You</span>
-                </>
-              )}
-            </div>
-          )}
+          {/* Top player bar */}
+          {(playMode === 'freeplay' || colorPickerDone) && renderPlayerBar(topColor)}
 
           {/* Eval bar + board + game-result overlay */}
           <div className="flex items-stretch gap-1.5 relative">
-            <EvalBar score={multiPV?.lines[0]?.score} />
+            {engineVisible
+              ? <EvalBar score={multiPV?.lines[0]?.score} flipped={flipped} />
+              : <div aria-hidden="true" style={{ width: 20, flexShrink: 0 }} />}
             <div className="flex-1 relative">
               <ChessBoard
                 fen={currentFen}
@@ -824,6 +916,39 @@ export default function Playground() {
                 darkSquareStyle={{ backgroundColor: boardTheme.dark }}
                 lightSquareStyle={{ backgroundColor: boardTheme.light }}
               />
+
+              {/* Promotion picker (Chess.com shows the four pieces on the promotion file) */}
+              {pendingPromotion && (
+                <div
+                  className="absolute inset-0 z-30 flex items-center justify-center"
+                  style={{ backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 4 }}
+                  onClick={() => setPendingPromotion(null)}
+                >
+                  <div
+                    role="dialog"
+                    aria-label="Choose promotion piece"
+                    className="flex gap-1 p-2 rounded-xl"
+                    style={{ background: 'rgba(18,10,4,0.95)', border: '1px solid rgba(212,168,67,0.25)', boxShadow: '0 12px 40px rgba(0,0,0,0.7)' }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {PROMOTION_PIECES.map((pc) => {
+                      const code = `${turn}${pc.toUpperCase()}` as keyof typeof defaultPieces;
+                      const Piece = (pieceSet.pieces ?? defaultPieces)[code];
+                      return (
+                        <button
+                          key={pc}
+                          onClick={() => completePromotion(pc)}
+                          aria-label={`Promote to ${{ q: 'queen', r: 'rook', b: 'bishop', n: 'knight' }[pc as 'q']}`}
+                          className="rounded-lg transition-colors hover:bg-white/10"
+                          style={{ width: 64, height: 64, padding: 4 }}
+                        >
+                          <Piece />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Game result overlay */}
               {showGameResult && (
@@ -859,12 +984,8 @@ export default function Playground() {
                     >
                       {gameResult!.message}
                     </div>
-                    <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 24, opacity: 0.8 }}>
-                      {gameResult!.winner === 'player'
-                        ? 'Well played!'
-                        : gameResult!.winner === 'bot'
-                          ? 'Better luck next time.'
-                          : 'Game drawn.'}
+                    <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 24, opacity: 0.85 }}>
+                      {gameResult!.reason || (gameResult!.winner === 'draw' ? 'Game drawn' : '')}
                     </div>
                     <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
                       <button
@@ -888,78 +1009,15 @@ export default function Playground() {
             </div>
           </div>
 
-          {/* Bottom player nameplate (bot mode) */}
-          {playMode === 'bot' && colorPickerDone && (
-            <div className="flex items-center gap-2 px-1 mt-1">
-              {bottomColor !== playerColor ? (
-                /* Bot nameplate */
-                <>
-                  <div
-                    style={{
-                      width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
-                      backgroundColor: 'rgba(30,28,25,0.85)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      fontSize: 13, color: 'var(--text-secondary)',
-                    }}
-                    aria-hidden="true"
-                  >S</div>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                    Stockfish
-                  </span>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    · {activeElo} ({eloLabel(activeElo)})
-                  </span>
-                  {botThinking && turn === (playerColor === 'w' ? 'b' : 'w') && (
-                    <span
-                      aria-label="Bot is thinking"
-                      style={{
-                        marginLeft: 4,
-                        width: 12, height: 12, borderRadius: '50%',
-                        border: '2px solid rgba(255,255,255,0.15)',
-                        borderTopColor: 'var(--text-secondary)',
-                        display: 'inline-block',
-                        animation: 'spin 0.7s linear infinite',
-                        flexShrink: 0,
-                      }}
-                    />
-                  )}
-                </>
-              ) : (
-                /* Player nameplate at bottom */
-                <>
-                  <div
-                    style={{
-                      width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
-                      backgroundColor: 'rgba(240,217,181,0.12)',
-                      border: '1px solid rgba(240,217,181,0.22)',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      fontSize: 13, color: 'var(--text-secondary)',
-                    }}
-                    aria-hidden="true"
-                  >Y</div>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-accent)' }}>You</span>
-                  <span
-                    style={{
-                      marginLeft: 2,
-                      padding: '1px 6px', borderRadius: 3,
-                      backgroundColor: 'var(--brand-green)', color: '#fff',
-                      fontSize: 11, fontWeight: 700,
-                    }}
-                  >You</span>
-                </>
-              )}
-            </div>
-          )}
+          {/* Bottom player bar */}
+          {(playMode === 'freeplay' || colorPickerDone) && renderPlayerBar(bottomColor)}
 
           {/* Turn / game-over indicator (free play or pre-colorpicker in bot mode) */}
           {(playMode === 'freeplay' || !colorPickerDone) && (
             <div className="flex items-center gap-2 mt-2 justify-center" aria-live="polite">
               {isOver ? (
                 <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {chess.isCheckmate()
-                    ? `${turn === 'w' ? 'Black' : 'White'} wins by checkmate`
-                    : 'Draw'}
+                  {freePlayStatus(chess)}
                 </span>
               ) : (
                 <>
@@ -1016,6 +1074,38 @@ export default function Playground() {
               style={{ borderRadius: 4, color: 'var(--text-secondary)' }}
             >↺</button>
           </div>
+
+          {/* Game actions (bot mode, during a game) */}
+          {gameInProgress && (
+            <div className="flex justify-center gap-2 mt-2">
+              <button
+                onClick={handleTakeback}
+                disabled={botThinking || !history.some((_, i) => (i % 2 === 0 ? 'w' : 'b') === playerColor)}
+                className="btn-secondary flex items-center gap-1.5 disabled:opacity-30"
+                style={{ fontSize: 12, padding: '5px 12px' }}
+                title="Take back your last move"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Takeback
+              </button>
+              <button
+                onClick={handleResign}
+                className="btn-secondary flex items-center gap-1.5"
+                style={{ fontSize: 12, padding: '5px 12px' }}
+                title="Resign"
+              >
+                <Flag className="w-3.5 h-3.5" /> Resign
+              </button>
+              <button
+                onClick={() => setAssist(!assist)}
+                aria-pressed={assist}
+                className="btn-secondary flex items-center gap-1.5"
+                style={{ fontSize: 12, padding: '5px 12px', color: assist ? 'var(--brand-green)' : undefined }}
+                title="Show the engine evaluation and best moves during the game"
+              >
+                {assist ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />} Assist
+              </button>
+            </div>
+          )}
 
           {/* Hint button */}
           <div className="flex justify-center mt-2">
@@ -1078,10 +1168,23 @@ export default function Playground() {
             </span>
           </div>
 
-          {isOver ? (
+          {!engineVisible ? (
+            <div style={{ padding: '14px 12px 16px', textAlign: 'center' }}>
+              <p style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                Engine lines are hidden during the game.
+              </p>
+              <button
+                onClick={() => setAssist(true)}
+                className="btn-secondary mt-2 inline-flex items-center gap-1.5"
+                style={{ fontSize: 11, padding: '4px 10px' }}
+              >
+                <Eye className="w-3.5 h-3.5" /> Turn on Assist
+              </button>
+            </div>
+          ) : isOver ? (
             <div style={{ padding: '16px 12px', textAlign: 'center' }}>
               <span style={{ fontSize: 13, color: 'var(--text-primary)' }}>
-                {chess.isCheckmate() ? 'Checkmate' : chess.isStalemate() ? 'Stalemate' : 'Draw'}
+                {freePlayStatus(chess)}
               </span>
             </div>
           ) : multiPVLoading && !multiPV ? (
