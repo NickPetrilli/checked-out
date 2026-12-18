@@ -141,6 +141,20 @@ const OPENINGS: [string, string][] = [
   ['f4',                       "Bird's Opening"],
 ];
 
+/**
+ * True when the move sequence is still inside a known opening line, i.e. it is
+ * a prefix of (or equal to) one of the catalogued lines. Used to mark "Book"
+ * moves in Game Review.
+ */
+export function isBookLine(sanMoves: string[]): boolean {
+  if (sanMoves.length === 0) return false;
+  const key = sanMoves.join(' ');
+  for (const [line] of OPENINGS) {
+    if (line === key || line.startsWith(key + ' ')) return true;
+  }
+  return false;
+}
+
 export function detectOpening(sanMoves: string[]): string | null {
   if (sanMoves.length === 0) return null;
   const key = sanMoves.join(' ');
