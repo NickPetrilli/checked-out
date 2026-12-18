@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useChessGamesContext } from '../context/ChessGamesContext';
-import type { ParsedGame } from '../types/chess';
+import TimeClassIcon from '../components/TimeClassIcon';
+import { TIME_CLASS_LABEL } from '../utils/timeControl';
+import type { ChessComProfile, ChessComStats, ParsedGame, TimeClass } from '../types/chess';
 
 const MONTH_OPTIONS = [1, 3, 6, 12] as const;
 
@@ -233,6 +235,118 @@ function StatPill({
   );
 }
 
+// ── Profile header (avatar, title, flag) ─────────────────────────────────────
+
+function countryFlag(countryUrl: string | undefined): string {
+  const code = countryUrl?.split('/').pop();
+  if (!code || code.length !== 2) return '';
+  return String.fromCodePoint(...[...code.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
+}
+
+function ProfileHeader({ profile, username }: { profile: ChessComProfile | null; username: string }) {
+  const flag = countryFlag(profile?.country);
+  return (
+    <div className="flex items-center gap-3">
+      {profile?.avatar ? (
+        <img
+          src={profile.avatar}
+          alt=""
+          className="w-14 h-14 rounded-lg object-cover shrink-0"
+          style={{ border: '1px solid rgba(255,255,255,0.12)', boxShadow: '0 4px 14px rgba(0,0,0,0.45)' }}
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className="w-14 h-14 rounded-lg flex items-center justify-center text-2xl font-bold shrink-0"
+          style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+        >
+          {username.charAt(0).toUpperCase()}
+        </div>
+      )}
+      <div className="flex flex-col min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {profile?.title && (
+            <span
+              className="shrink-0 rounded-sm px-1 text-[11px] font-bold leading-[18px]"
+              style={{ backgroundColor: '#7c2a2a', color: '#fff' }}
+            >
+              {profile.title}
+            </span>
+          )}
+          <a
+            href={profile?.url ?? `https://www.chess.com/member/${username}`}
+            target="_blank"
+            rel="noreferrer"
+            className="font-bold text-lg truncate hover:underline"
+            style={{ color: 'var(--text-accent)', letterSpacing: '-0.02em' }}
+          >
+            {profile?.username ?? username}
+          </a>
+          {flag && <span aria-hidden="true" style={{ fontSize: 16 }}>{flag}</span>}
+        </div>
+        <span className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+          {[profile?.name, profile?.league && `${profile.league} league`].filter(Boolean).join(' · ') || 'Chess.com player'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// ── Ratings by time control (Chess.com stats) ────────────────────────────────
+
+const RATING_CLASSES: { tc: TimeClass; key: keyof ChessComStats }[] = [
+  { tc: 'bullet', key: 'chess_bullet' },
+  { tc: 'blitz',  key: 'chess_blitz' },
+  { tc: 'rapid',  key: 'chess_rapid' },
+  { tc: 'daily',  key: 'chess_daily' },
+];
+
+function RatingsRow({ stats }: { stats: ChessComStats }) {
+  const items = RATING_CLASSES.flatMap(({ tc, key }) => {
+    const block = stats[key] as { last?: { rating: number }; best?: { rating: number } } | undefined;
+    return block?.last ? [{ tc, rating: block.last.rating, best: block.best?.rating }] : [];
+  });
+  if (items.length === 0) return null;
+  return (
+    <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
+      {items.map(({ tc, rating, best }) => (
+        <div
+          key={tc}
+          className="flex flex-col items-center gap-0.5 rounded-lg py-2"
+          style={{ backgroundColor: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)' }}
+          title={best ? `Best: ${best}` : undefined}
+        >
+          <TimeClassIcon tc={tc} size={16} />
+          <span className="text-base font-bold tabular-nums" style={{ color: 'var(--text-accent)' }}>{rating}</span>
+          <span className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+            {TIME_CLASS_LABEL[tc]}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Green / gray / red record bar, like Chess.com's stats page. */
+function RecordBar({ wins, draws, losses }: { wins: number; draws: number; losses: number }) {
+  const total = wins + draws + losses || 1;
+  const pct = (n: number) => `${(n / total) * 100}%`;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex h-2 rounded-full overflow-hidden" role="img" aria-label={`${wins} wins, ${draws} draws, ${losses} losses`}>
+        <div style={{ width: pct(wins), backgroundColor: 'var(--brand-green)' }} />
+        <div style={{ width: pct(draws), backgroundColor: '#8b8580' }} />
+        <div style={{ width: pct(losses), backgroundColor: 'var(--move-blunder)' }} />
+      </div>
+      <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+        <span><span style={{ color: 'var(--brand-green)', fontWeight: 700 }}>{Math.round((wins / total) * 100)}%</span> won</span>
+        <span>{Math.round((draws / total) * 100)}% drawn</span>
+        <span><span style={{ color: 'var(--move-blunder)', fontWeight: 700 }}>{Math.round((losses / total) * 100)}%</span> lost</span>
+      </div>
+    </div>
+  );
+}
+
 // ── Right-panel empty state ───────────────────────────────────────────────────
 
 function RightPanelEmpty() {
@@ -276,6 +390,9 @@ export default function Home() {
     games,
     loading,
     error,
+    warning,
+    profile,
+    stats,
     username: loadedUsername,
     fetchGames,
   } = useChessGamesContext();
@@ -446,6 +563,22 @@ export default function Home() {
             </div>
           )}
 
+          {/* Partial load warning (a month Chess.com failed to return) */}
+          {!loading && !error && warning && (
+            <div
+              className="rounded-xl px-4 py-3 text-xs"
+              style={{
+                backgroundColor: 'rgba(246,198,64,0.08)',
+                border: '1px solid rgba(246,198,64,0.3)',
+                color: 'var(--move-inaccuracy)',
+                lineHeight: 1.5,
+              }}
+              role="status"
+            >
+              {warning}
+            </div>
+          )}
+
           <p className="text-center text-xs" style={{ color: 'var(--text-secondary)', opacity: 0.45 }}>
             Fetches public game data from the Chess.com API
           </p>
@@ -459,30 +592,17 @@ export default function Home() {
               boxShadow: '0 0 0 1px rgba(212,168,67,0.09), 0 20px 60px rgba(0,0,0,0.6)',
             }}
           >
-            {/* Header */}
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div
-                  className="w-2 h-2 rounded-full"
-                  style={{
-                    backgroundColor: 'var(--brand-green)',
-                    boxShadow: '0 0 8px var(--brand-green-glow)',
-                    animation: 'glow-pulse 2s ease-in-out infinite',
-                  }}
-                />
-                <span
-                  className="text-xs font-semibold uppercase tracking-widest"
-                  style={{ color: 'var(--text-secondary)', letterSpacing: '0.1em' }}
-                >
-                  Loaded for
-                </span>
-              </div>
-              <span
-                className="font-bold text-base"
-                style={{ color: 'var(--text-accent)', letterSpacing: '-0.02em' }}
-              >
-                {loadedUsername}
-              </span>
+            {/* Profile */}
+            <ProfileHeader profile={profile} username={loadedUsername} />
+
+            {/* Current ratings */}
+            {stats && <RatingsRow stats={stats} />}
+
+            <div
+              className="text-xs font-semibold uppercase tracking-widest"
+              style={{ color: 'var(--text-secondary)', letterSpacing: '0.1em', marginBottom: -6 }}
+            >
+              Loaded games
             </div>
 
             {/* Stats grid */}
@@ -492,6 +612,8 @@ export default function Home() {
               <StatPill label="Losses" value={summary.losses}  color="var(--move-blunder)"    delay="0.15s" />
               <StatPill label="Draws"  value={summary.draws}   color="var(--move-inaccuracy)" delay="0.20s" />
             </div>
+
+            <RecordBar wins={summary.wins} draws={summary.draws} losses={summary.losses} />
 
             {/* Date range */}
             <div
@@ -517,11 +639,11 @@ export default function Home() {
                 Analyze a Game
               </Link>
               <Link
-                to="/heatmap"
+                to="/brilliants"
                 className="btn-secondary flex-1 text-center py-2.5 text-sm"
                 style={{ borderRadius: 9, fontWeight: 600 }}
               >
-                View Heatmap
+                Find Brilliants
               </Link>
             </div>
           </div>
