@@ -1,16 +1,12 @@
 import axios from 'axios';
-import type { ChessComGame, ChessComProfile } from '../types/chess';
+import type { ChessComGame, ChessComProfile, ChessComStats } from '../types/chess';
 
 const BASE_URL = 'https://api.chess.com/pub';
-
-const HEADERS = {
-  'User-Agent': 'chess-analyzer-app/1.0 (contact: dev@chessanalyzer.com)',
-};
 
 // ── Fetch helper with 429 retry ───────────────────────────────────────────────
 
 async function get<T>(url: string): Promise<T> {
-  const attempt = () => axios.get<T>(url, { headers: HEADERS }).then((r) => r.data);
+  const attempt = () => axios.get<T>(url).then((r) => r.data);
   try {
     return await attempt();
   } catch (err) {
@@ -56,19 +52,48 @@ export async function getGameArchives(username: string): Promise<string[]> {
   }
 }
 
-export async function getGamesForMonth(archiveUrl: string): Promise<ChessComGame[]> {
+export async function getPlayerStats(username: string): Promise<ChessComStats | null> {
   try {
-    const data = await get<{ games: ChessComGame[] }>(archiveUrl);
-    return data.games ?? [];
+    return await get<ChessComStats>(`${BASE_URL}/player/${username}/stats`);
   } catch (err) {
-    console.error(`Failed to fetch games from "${archiveUrl}":`, err);
-    return [];
+    console.error(`Failed to fetch stats for "${username}":`, err);
+    return null;
   }
 }
 
-export async function getRecentGames(username: string, months: number): Promise<ChessComGame[]> {
+export async function getGamesForMonth(archiveUrl: string): Promise<ChessComGame[]> {
+  const data = await get<{ games: ChessComGame[] }>(archiveUrl);
+  return data.games ?? [];
+}
+
+/** ".../games/2026/12" → "December 2026" */
+function archiveLabel(url: string): string {
+  const m = url.match(/(\d{4})\/(\d{2})$/);
+  if (!m) return url;
+  return new Date(Number(m[1]), Number(m[2]) - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+}
+
+export interface RecentGamesResult {
+  games: ChessComGame[];
+  /** Months Chess.com failed to return (e.g. "December 2026"). */
+  failedMonths: string[];
+}
+
+export async function getRecentGames(username: string, months: number): Promise<RecentGamesResult> {
   const archives = await getGameArchives(username);
   const recent = archives.slice(-months);
-  const results = await Promise.all(recent.map(getGamesForMonth));
-  return results.flat().reverse();
+  const results = await Promise.allSettled(recent.map(getGamesForMonth));
+  const failedMonths: string[] = [];
+  const games: ChessComGame[] = [];
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') games.push(...r.value);
+    else {
+      console.error(`Failed to fetch games from "${recent[i]}":`, r.reason);
+      failedMonths.push(archiveLabel(recent[i]));
+    }
+  });
+  if (games.length === 0 && failedMonths.length > 0) {
+    throw new Error(`Chess.com couldn't return games for ${failedMonths.join(', ')}. Try again in a moment.`);
+  }
+  return { games: games.reverse(), failedMonths };
 }

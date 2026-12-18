@@ -4,6 +4,8 @@ export interface ChessComPlayer {
   result: string;
 }
 
+export type TimeClass = 'bullet' | 'blitz' | 'rapid' | 'daily';
+
 export interface ChessComGame {
   url: string;
   pgn: string;
@@ -12,13 +14,39 @@ export interface ChessComGame {
   rated: boolean;
   white: ChessComPlayer;
   black: ChessComPlayer;
+  time_class?: TimeClass;
+  rules?: string;
+  /** Only present when the game was opened in Chess.com Game Review. */
+  accuracies?: { white: number; black: number };
+  eco?: string;
 }
 
 export interface ChessComProfile {
   avatar?: string;
   username: string;
+  name?: string;
+  title?: string;
   country: string;
+  league?: string;
+  followers?: number;
+  joined?: number;
   last_online: number;
+  url?: string;
+}
+
+interface StatBlock {
+  last?: { rating: number; date: number };
+  best?: { rating: number; date: number };
+  record?: { win: number; loss: number; draw: number };
+}
+
+export interface ChessComStats {
+  chess_bullet?: StatBlock;
+  chess_blitz?: StatBlock;
+  chess_rapid?: StatBlock;
+  chess_daily?: StatBlock;
+  tactics?: { highest?: { rating: number } };
+  puzzle_rush?: { best?: { score: number } };
 }
 
 export interface ParsedGame {
@@ -32,6 +60,18 @@ export interface ParsedGame {
   timeControl: string;
   result: 'white' | 'black' | 'draw';
   gameType: 'online' | 'computer';
+  timeClass?: TimeClass;
+  /** Chess.com's own Game Review accuracy, when the game was reviewed there. */
+  chesscomAccuracy?: { white: number; black: number };
+  /** e.g. "Hikaru won by resignation" */
+  termination?: string;
+  /** Opening name from Chess.com's ECO URL, e.g. "Sicilian Defense Najdorf Variation" */
+  openingName?: string;
+  /** Full moves played. */
+  moveCount?: number;
+  /** Plies covered by Chess.com's opening (ECO) line, i.e. "book" moves. */
+  bookPlies?: number;
+  rules?: string;
 }
 
 export interface GameMove {

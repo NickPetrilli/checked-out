@@ -1,10 +1,13 @@
 import { createContext, useContext } from 'react';
-import type { ParsedGame } from '../types/chess';
+import type { ChessComProfile, ChessComStats, ParsedGame } from '../types/chess';
 
 export interface ChessGamesContextValue {
   games: ParsedGame[];
   loading: boolean;
   error: string | null;
+  warning: string | null;
+  profile: ChessComProfile | null;
+  stats: ChessComStats | null;
   username: string;
   selectedGame: ParsedGame | null;
   fetchGames: (username: string, months: number) => Promise<void>;
