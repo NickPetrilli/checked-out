@@ -1,6 +1,10 @@
 
+/** White's share of the bar. Logistic, so small edges move it more than big ones (like Chess.com). */
 export function evalBarWhitePct(score: number): number {
-  return Math.min(100, Math.max(0, 50 + score / 20));
+  if (score >= 9_900) return 100;
+  if (score <= -9_900) return 0;
+  const pct = 50 + 50 * (2 / (1 + Math.exp(-0.004 * score)) - 1);
+  return Math.min(98, Math.max(2, pct));
 }
 
 export function formatEvalLabel(score: number): string {
@@ -11,12 +15,14 @@ export function formatEvalLabel(score: number): string {
   return score > 0 ? `+${pawns}` : `-${pawns}`;
 }
 
-export function EvalBar({ score }: { score: number | undefined }) {
+/** Vertical eval bar. `flipped` puts white at the top (board viewed from black's side). */
+export function EvalBar({ score, flipped = false }: { score: number | undefined; flipped?: boolean }) {
   const pct      = evalBarWhitePct(score ?? 0);
   const rawScore = score ?? 0;
   const label    = score !== undefined ? formatEvalLabel(rawScore) : null;
 
-  const labelTopPct = Math.max(5, Math.min(95, 100 - pct));
+  // Label sits at the edge of the leading side, like Chess.com
+  const labelTopPct = flipped ? Math.max(5, Math.min(95, pct)) : Math.max(5, Math.min(95, 100 - pct));
 
   return (
     <div
@@ -41,7 +47,7 @@ export function EvalBar({ score }: { score: number | undefined }) {
           overflow: 'hidden',
           backgroundColor: 'var(--eval-bar-bg)',
           display: 'flex',
-          flexDirection: 'column',
+          flexDirection: flipped ? 'column-reverse' : 'column',
         }}
       >
         <div

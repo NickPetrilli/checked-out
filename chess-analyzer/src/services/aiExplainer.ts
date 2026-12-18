@@ -27,10 +27,19 @@ const SYSTEM_PROMPT =
 function buildUserPrompt(params: ExplainParams): string {
   const { fen, movePlayed, bestMove, classification, playerColor, moveNumber } = params;
 
-  if (classification === 'best' || classification === 'excellent') {
+  if (classification === 'brilliant') {
     return (
       `The player just played ${movePlayed} (move ${moveNumber}, ${playerColor}) in this position (FEN: ${fen}). ` +
-      `This was an excellent move. ` +
+      `This was a brilliant move: a sound sacrifice of material. ` +
+      `Explain in plain English: what material is being given up, why the opponent can't safely take it (or what they get if they do), and what idea makes the sacrifice work.`
+    );
+  }
+
+  if (['great', 'best', 'excellent', 'good'].includes(classification)) {
+    const quality = classification === 'great' ? 'a great move (the only good move in the position)' : `a ${classification} move`;
+    return (
+      `The player just played ${movePlayed} (move ${moveNumber}, ${playerColor}) in this position (FEN: ${fen}). ` +
+      `This was ${quality}. ` +
       `Explain in plain English: why this move is strong, what it accomplishes positionally or tactically, and what principle it demonstrates.`
     );
   }

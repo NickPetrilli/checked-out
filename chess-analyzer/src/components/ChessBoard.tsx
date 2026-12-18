@@ -1,13 +1,8 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Chessboard } from 'react-chessboard';
 import type { Arrow, PieceDropHandlerArgs, PieceHandlerArgs, PieceRenderObject, SquareRenderer } from 'react-chessboard';
-
-// Badge metadata keyed by classification — mirrors the CSS variable values so
-// the board component is self-contained (no DOM access needed here).
-const BADGE: Record<string, { symbol: string; bg: string }> = {
-  blunder: { symbol: '??', bg: '#cc3232' },
-  mistake: { symbol: '?',  bg: '#e58c2a' },
-};
+import ClassificationIcon from './ClassificationIcon';
+import type { MoveClass } from '../services/moveClassifier';
 
 // Dark square when (file_index + rank_index) is even: a1=dark, b1=light, etc.
 function isDark(sq: string): boolean {
@@ -24,7 +19,7 @@ interface ChessBoardProps {
   /** Squares [from, to] of the last played move — rendered with a yellow overlay */
   lastMoveSquares?: [string, string] | null;
   /** Badge shown on the destination square of the current move when classified */
-  classificationBadge?: { square: string; classification: 'blunder' | 'mistake' } | null;
+  classificationBadge?: { square: string; classification: MoveClass } | null;
   /** Square of the currently selected piece — rendered with a green overlay */
   selectedSquare?: string | null;
   /** Legal destination squares for the selected piece */
@@ -55,6 +50,18 @@ export default function ChessBoard({
   onDragEnd,
   pieces,
 }: ChessBoardProps) {
+  // Right-click highlights (Chess.com style). Stored with the FEN they belong
+  // to, so they clear automatically when the position changes.
+  const [marks, setMarks] = useState<{ fen: string | undefined; squares: string[] }>({ fen, squares: [] });
+  const markedSquares = useMemo(() => (marks.fen === fen ? marks.squares : []), [marks, fen]);
+
+  function toggleMark(square: string) {
+    setMarks((prev) => {
+      const cur = prev.fen === fen ? prev.squares : [];
+      return { fen, squares: cur.includes(square) ? cur.filter((q) => q !== square) : [...cur, square] };
+    });
+  }
+
   function handleDrop({ sourceSquare, targetSquare }: PieceDropHandlerArgs): boolean {
     if (!targetSquare || !onMove) {
       onDragEnd?.();
@@ -81,19 +88,34 @@ export default function ChessBoard({
     () =>
       ({ square, children }) => {
         const badge = classificationBadge?.square === square
-          ? BADGE[classificationBadge.classification]
+          ? classificationBadge.classification
           : null;
         const lm        = legalMoveSquares?.find(m => m.square === square) ?? null;
         const isLastMove = lastMoveSquares != null &&
           (lastMoveSquares[0] === square || lastMoveSquares[1] === square);
         const isSelected = selectedSquare === square;
+        const isMarked   = markedSquares.includes(square);
         const dotColor   = isDark(square) ? 'rgba(0,0,0,0.3)' : 'rgba(0,0,0,0.2)';
 
         return (
           <div
             style={{ position: 'relative', width: '100%', height: '100%' }}
-            onClick={() => onSquareClick?.(square)}
+            onClick={() => {
+              if (markedSquares.length) setMarks({ fen, squares: [] });
+              onSquareClick?.(square);
+            }}
           >
+            {/* Right-click highlight */}
+            {isMarked && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none',
+                  backgroundColor: 'rgba(235, 97, 80, 0.8)',
+                }}
+              />
+            )}
+
             {/* Last-move highlight — rendered before children so piece sits on top */}
             {isLastMove && !isSelected && (
               <div
@@ -126,26 +148,26 @@ export default function ChessBoard({
 
             {children}
 
-            {/* Classification badge (Analyzer) */}
+            {/* Classification badge (Analyzer) — top-right corner, overhanging like chess.com */}
             {badge && (
               <div
                 aria-hidden="true"
                 style={{
                   position: 'absolute',
-                  bottom: 3,
-                  right: 3,
+                  // Overhang the top-right corner, except on the board's top/right edge
+                  top: square[1] === (boardOrientation === 'white' ? '8' : '1') ? '1%' : '-14%',
+                  right: square[0] === (boardOrientation === 'white' ? 'h' : 'a') ? '1%' : '-14%',
+                  width: '46%',
+                  aspectRatio: '1',
                   zIndex: 10,
-                  borderRadius: 3,
-                  backgroundColor: badge.bg,
-                  padding: '1px 4px',
-                  lineHeight: 1,
                   pointerEvents: 'none',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.5)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  containerType: 'inline-size',
                 }}
               >
-                <span style={{ fontSize: 10, color: '#fff', fontWeight: 800, letterSpacing: '-0.5px' }}>
-                  {badge.symbol}
-                </span>
+                <ClassificationIcon c={badge} fluid raised title={false} />
               </div>
             )}
 
@@ -186,7 +208,7 @@ export default function ChessBoard({
           </div>
         );
       },
-    [classificationBadge, legalMoveSquares, onSquareClick, lastMoveSquares, selectedSquare],
+    [classificationBadge, legalMoveSquares, onSquareClick, lastMoveSquares, selectedSquare, boardOrientation, markedSquares, fen],
   );
 
   return (
@@ -199,6 +221,7 @@ export default function ChessBoard({
           onPieceDrag: onDragBegin ? handlePieceDrag : undefined,
           arrows,
           squareStyles,
+          onSquareRightClick: ({ square }) => toggleMark(square),
           squareRenderer,
           showNotation: true,
           // Notation contrast colors: each square type uses the inverse wood tone

@@ -42,13 +42,13 @@
   /* Move classifications */
   --move-brilliant:  #1bada6;
   --move-great:      #5c8bb0;
-  --move-best:       #6aaa64;
+  --move-best:       #81b64c;
   --move-excellent:  #96bc4b;
-  --move-good:       #96bc4b;
+  --move-good:       #8fae7a;
   --move-inaccuracy: #f6c640;
   --move-mistake:    #e58c2a;
-  --move-blunder:    #cc3232;
-  --move-miss:       #cc3232;
+  --move-blunder:    #d63d2e;
+  --move-miss:       #e8705f;
   --move-forced:     #b0aca6;
   --move-book:       #a88865;
 
@@ -439,3 +439,21 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Brilliants page — soft pulsing glow behind the hero icon */
+.brilliant-glow {
+  border-radius: 50%;
+  animation: brilliant-pulse 2.8s ease-in-out infinite;
+}
+@keyframes brilliant-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(27, 173, 166, 0.45), 0 0 28px rgba(27, 173, 166, 0.25); }
+  50%      { box-shadow: 0 0 0 10px rgba(27, 173, 166, 0), 0 0 44px rgba(27, 173, 166, 0.4); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brilliant-glow { animation: none; box-shadow: 0 0 32px rgba(27, 173, 166, 0.35); }
+}
+
+/* Game archive rows */
+.game-row { transition: background-color 0.12s ease; }
+.game-row:hover, .game-row:focus-visible { background-color: var(--bg-tertiary); }
+.game-row[data-selected] { background-color: var(--bg-tertiary); }
