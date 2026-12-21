@@ -27,7 +27,7 @@ function NavBar() {
 
   const linkBase =
     'px-3 py-1.5 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer relative ' +
-    'phone:flex phone:items-center phone:min-h-11 phone:px-4 phone:text-base';
+    'max-[1023px]:px-2 phone:flex phone:items-center phone:min-h-11 phone:px-4 phone:text-base';
   const active   = `${linkBase} text-white`;
   const inactive = `${linkBase} text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.05]`;
 
@@ -63,7 +63,7 @@ function NavBar() {
           ♚
         </div>
         <span
-          className="font-bold text-base tracking-tight"
+          className="font-bold text-base tracking-tight min-[768px]:max-[899px]:hidden"
           style={{ color: 'var(--text-accent)', letterSpacing: '-0.03em' }}
         >
           Checked Out
@@ -85,8 +85,8 @@ function NavBar() {
             aria-hidden="true"
           />
           <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>{username}</span>
-          <span className="phone:hidden" style={{ color: 'var(--text-secondary)', opacity: 0.5 }}>·</span>
-          <span className="tabular-nums phone:hidden" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+          <span className="max-[1023px]:hidden" style={{ color: 'var(--text-secondary)', opacity: 0.5 }}>·</span>
+          <span className="tabular-nums max-[1023px]:hidden" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
             {games.length} game{games.length !== 1 ? 's' : ''}
           </span>
           <button
