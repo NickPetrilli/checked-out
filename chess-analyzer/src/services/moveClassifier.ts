@@ -18,6 +18,7 @@ export type MoveClass =
   | 'excellent'
   | 'good'
   | 'book'
+  | 'tricky'
   | 'inaccuracy'
   | 'mistake'
   | 'miss'
@@ -334,6 +335,42 @@ export function terminalEval(fen: string): PositionEval | null {
 
 // ── Classification ───────────────────────────────────────────────────────────
 
+/** Win % the opponent must lose by missing their one good reply (the same gap as Great). */
+const TRICKY_GAP = 15;
+
+/**
+ * Tricky (!?): a move that isn't the engine's choice but costs little, and
+ * leaves the opponent with a single good reply that isn't obvious. The caller
+ * has already checked the cost; this looks at the reply.
+ *
+ * The opponent's best reply has to pass the same tests as a Great move (every
+ * alternative throws away a big chunk of the result), and it can't be
+ * something anyone would play: taking the piece that just moved, grabbing a
+ * hanging piece, or getting out of check with few options.
+ */
+function isTricky(ply: Ply, after: PositionEval): boolean {
+  const [reply, alternative] = after.lines;
+  if (!reply || !alternative) return false;
+
+  const opponent = ply.color === 'w' ? 'b' : 'w';
+  const replyWin = moverWin(reply.score, opponent);
+  const otherWin = moverWin(alternative.score, opponent);
+  if (replyWin < 45 || otherWin > 65 || replyWin - otherWin < TRICKY_GAP) return false;
+
+  const to = reply.uci.slice(2, 4);
+  if (to === ply.to) return false;
+
+  try {
+    const pos = new Chess(ply.fenAfter);
+    if (pos.inCheck() && pos.moves().length <= 3) return false;
+    const victim = pos.get(to as Square);
+    if (victim && VALUE[victim.type] >= 3 && see(pos, to as Square) >= VALUE[victim.type] - 1) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function classifyOne(
   plies: Ply[],
   evals: (PositionEval | null)[],
@@ -417,6 +454,8 @@ function classifyOne(
   else if (loss <= MISTAKE_MAX)    classification = 'mistake';
   else                             classification = 'blunder';
 
+  if (loss <= INACCURACY_MAX && isTricky(ply, after)) classification = 'tricky';
+
   // Miss: the opponent just erred and this move failed to punish it — you end
   // up no worse than before their error, but gave the opportunity back.
   if ((classification === 'mistake' || classification === 'blunder') && prev && prev.loss >= INACCURACY_MAX) {
@@ -444,7 +483,7 @@ export function classifyGame(
 
 export const CLASS_ORDER: MoveClass[] = [
   'brilliant', 'great', 'best', 'excellent', 'good', 'book',
-  'inaccuracy', 'mistake', 'miss', 'blunder',
+  'tricky', 'inaccuracy', 'mistake', 'miss', 'blunder',
 ];
 
 export interface SideSummary {
@@ -455,7 +494,7 @@ export interface SideSummary {
 function emptyCounts(): Record<MoveClass, number> {
   return {
     brilliant: 0, great: 0, best: 0, excellent: 0, good: 0, book: 0,
-    inaccuracy: 0, mistake: 0, miss: 0, blunder: 0, forced: 0,
+    tricky: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0, forced: 0,
   };
 }
 

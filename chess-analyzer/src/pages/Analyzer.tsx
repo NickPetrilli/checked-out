@@ -403,7 +403,7 @@ interface EvalGraphProps {
   onJump:     (ply: number) => void;
 }
 
-const GRAPH_MARKED: MoveClass[] = ['brilliant', 'great', 'miss', 'mistake', 'blunder'];
+const GRAPH_MARKED: MoveClass[] = ['brilliant', 'great', 'tricky', 'miss', 'mistake', 'blunder'];
 
 function EvalGraph({ evals, analysis, plies, currentPly, onJump }: EvalGraphProps) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -435,7 +435,7 @@ function EvalGraph({ evals, analysis, plies, currentPly, onJump }: EvalGraphProp
   }
   areaD += ` L ${plyToX(lastAnalyzed)},${ZERO_Y} Z`;
 
-  // Brilliant / great / miss / mistake / blunder dots on the graph line
+  // Brilliant / great / tricky / miss / mistake / blunder dots on the graph line
   const markers: { x: number; y: number; color: string; key: number }[] = [];
   for (let i = 0; i < plies.length && i < lastAnalyzed; i++) {
     const e = evals[i + 1];
@@ -602,6 +602,7 @@ function EvalGraph({ evals, analysis, plies, currentPly, onJump }: EvalGraphProp
 const CLASS_DETAIL: Partial<Record<MoveClass, string>> = {
   brilliant:  'A sound sacrifice — material given up for a winning idea.',
   great:      'The only good move in the position. Every alternative loses ground.',
+  tricky:     'Not the engine\'s first choice, but your opponent has only one good reply.',
   miss:       'Your opponent slipped, and this move let them off the hook.',
   blunder:    'This move seriously damages your position.',
   mistake:    'A better option was available.',
