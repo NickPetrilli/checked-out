@@ -35,7 +35,7 @@ export default function PlayerBar({
   }
 
   return (
-    <div className="flex items-center gap-2.5 py-1.5 w-full min-w-0">
+    <div className="flex items-center gap-2.5 py-1.5 phone:py-1 phone:px-2 w-full min-w-0">
       {avatarUrl ? (
         <img
           src={avatarUrl}
