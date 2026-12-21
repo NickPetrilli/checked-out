@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { readSession } from '../services/gameStore';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import TimeClassIcon from '../components/TimeClassIcon';
 import { TIME_CLASS_LABEL } from '../utils/timeControl';
@@ -397,7 +398,7 @@ export default function Home() {
     fetchGames,
   } = useChessGamesContext();
   const [inputUsername, setInputUsername] = useState(loadedUsername);
-  const [months, setMonths] = useState<number>(1);
+  const [months, setMonths] = useState<number>(() => readSession()?.months ?? 1);
 
   function handleFetch() {
     if (!inputUsername.trim()) return;
