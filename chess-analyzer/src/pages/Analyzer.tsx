@@ -8,6 +8,7 @@ import ChessBoard from '../components/ChessBoard';
 import GameList from '../components/GameList';
 import ClassificationIcon from '../components/ClassificationIcon';
 import PlayerBar from '../components/PlayerBar';
+import ReviewReportRows from '../components/ReviewReportRows';
 import SoundToggle from '../components/SoundToggle';
 import { materialFromFen } from '../utils/material';
 import { playMoveSound, playSound } from '../services/sounds';
@@ -379,6 +380,8 @@ function ReviewSummary({ summary, termination, white, black, username, onFind }:
           );
         })}
       </ul>
+
+      <ReviewReportRows summary={summary} whiteRating={white.rating} blackRating={black.rating} />
     </section>
   );
 }
