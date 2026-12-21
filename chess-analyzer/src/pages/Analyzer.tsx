@@ -22,7 +22,7 @@ import {
   classifyGame, summarizeGame, parsePlies, pvToSan, winPct, uciToSan, moveToUci, CLASS_ORDER,
   type Ply, type PositionEval, type MoveAnalysis, type MoveClass, type SideSummary,
 } from '../services/moveClassifier';
-import { analyzePositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
+import { reviewPositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
 import { getCachedAnalysis } from '../services/analysisCache';
 import { formatEvalLabel, EvalBar } from '../utils/evalBar';
 import { BOARD_THEMES, loadSavedTheme } from '../utils/boardThemes';
@@ -1037,13 +1037,12 @@ export default function Analyzer() {
         return;
       }
 
-      const result = await analyzePositions(mainEngine, newFens, {
+      const result = await reviewPositions(newFens, {
         depth: REVIEW_DEPTH,
         isCancelled: () => cancelRef.current !== token,
-        onPosition: (i, ev) => {
-          if (cancelRef.current !== token) return;
+        onProgress: (done, ev) => {
           setEvals([...ev]);
-          setAnalysisDone(i + 1);
+          setAnalysisDone(done);
         },
       });
       if (!result || cancelRef.current !== token) return;
@@ -1163,9 +1162,11 @@ export default function Analyzer() {
   useEffect(() => {
     const prev = prevPlyRef.current;
     prevPlyRef.current = currentPly;
-    if (currentPly === prev + 1 && plies[currentPly - 1]) playMoveSound(plies[currentPly - 1].san);
+    const ply = plies[currentPly - 1];
+    // Whoever sits at the top of the board is the opponent
+    if (currentPly === prev + 1 && ply) playMoveSound(ply.san, (ply.color === 'b') !== flipped);
     else if (currentPly === prev - 1) playSound('move');
-  }, [currentPly, plies]);
+  }, [currentPly, plies, flipped]);
 
   // ── Retry ────────────────────────────────────────────────────────────────────
 
@@ -1226,8 +1227,12 @@ export default function Analyzer() {
     const uci   = moveToUci(m);
     const base  = { ...retry, fen: c.fen(), triedSan: m.san, lastMove: [m.from, m.to] as [string, string] };
 
+    const markCorrect = () => {
+      playSound('correct');
+      setRetry({ ...base, state: 'correct' });
+    };
     const markWrong = () => {
-      playSound('illegal');
+      playSound('incorrect');
       setRetry({ ...base, state: 'wrong' });
       // Put the position back so the user can try again
       setTimeout(() => {
@@ -1237,7 +1242,7 @@ export default function Analyzer() {
     };
 
     if (a && uci === a.bestUci) {
-      setRetry({ ...base, state: 'correct' });
+      markCorrect();
       return true;
     }
     if (uci === ply.uci || !a) {
@@ -1252,14 +1257,14 @@ export default function Analyzer() {
     const toMoverWin = (cp: number) => (ply.color === 'w' ? winPct(cp) : 100 - winPct(cp));
     const second = evals[retry.ply]?.lines[1];
     if (second && second.uci === uci) {
-      if (a.winBefore - toMoverWin(second.score) <= TOLERANCE) setRetry({ ...base, state: 'correct' });
+      if (a.winBefore - toMoverWin(second.score) <= TOLERANCE) markCorrect();
       else markWrong();
       return true;
     }
     setRetry({ ...base, state: 'checking' });
     void mainEngine.evaluate(c.fen(), 14).then((res) => {
       if (retryTokenRef.current !== token) return;
-      if (a.winBefore - toMoverWin(res.score) <= TOLERANCE) setRetry({ ...base, state: 'correct' });
+      if (a.winBefore - toMoverWin(res.score) <= TOLERANCE) markCorrect();
       else markWrong();
     }).catch(() => {
       if (retryTokenRef.current === token) markWrong();

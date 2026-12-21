@@ -46,14 +46,14 @@ function parseScore(line: string, fen: string): number | null {
 /**
  * One Stockfish web worker with its own command queue. Commands are chained so
  * only one search runs at a time per worker. Separate instances run in
- * parallel on separate CPU cores (used by the background brilliant scanner).
+ * parallel on separate CPU cores (see the analysis pool below).
  */
 function createEngine() {
   let worker: Worker | null = null;
   let initPromise: Promise<void> | null = null;
   let chain: Promise<void> = Promise.resolve();
 
-  function waitForLine(w: Worker, predicate: (line: string) => boolean, timeoutMs = 10_000) {
+  function waitForLine(w: Worker, predicate: (line: string) => boolean, timeoutMs = 30_000) {
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         w.removeEventListener('message', handler);
@@ -230,15 +230,23 @@ export type Engine = ReturnType<typeof createEngine>;
 /** Engine shared by the Analyzer and Playground pages. */
 export const mainEngine: Engine = createEngine();
 
-let scanEngine: Engine | null = null;
-/** Second engine instance used by the background brilliant-move scanner. */
-export function getScanEngine(): Engine {
-  scanEngine ??= createEngine();
-  return scanEngine;
-}
-export function destroyScanEngine(): void {
-  scanEngine?.destroy();
-  scanEngine = null;
+// ── Analysis pool ─────────────────────────────────────────────────────────────
+
+/**
+ * How many engines whole-game analysis may use at once. Half the cores are left
+ * for the page and the main engine; phones get fewer to limit heat.
+ */
+export const POOL_SIZE = (() => {
+  const half = Math.floor((navigator.hardwareConcurrency || 2) / 2);
+  const max  = window.matchMedia('(pointer: coarse)').matches ? 3 : 6;
+  return Math.max(1, Math.min(max, half));
+})();
+
+const pool: Engine[] = [];
+
+/** Engine number `lane` of the pool, started on first use. */
+export function pooledEngine(lane: number): Engine {
+  return (pool[lane] ??= createEngine());
 }
 
 // ── Public API (main engine) ──────────────────────────────────────────────────

@@ -1,10 +1,11 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
-import { isSoundEnabled, setSoundEnabled, subscribeSound } from '../services/sounds';
+import { isSoundEnabled, preloadSounds, setSoundEnabled, subscribeSound } from '../services/sounds';
 
 /** Small speaker button for the board toolbar. */
 export default function SoundToggle() {
   const on = useSyncExternalStore(subscribeSound, isSoundEnabled, isSoundEnabled);
+  useEffect(preloadSounds, []); // this button sits on every page with a board
   return (
     <button
       onClick={() => setSoundEnabled(!on)}
