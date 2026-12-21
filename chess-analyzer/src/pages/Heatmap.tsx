@@ -40,7 +40,7 @@ function PillGroup<T extends string>({
     <div
       role="group"
       aria-label={groupLabel}
-      className="flex rounded-lg overflow-hidden"
+      className="flex rounded-lg overflow-hidden phone:flex-wrap phone:w-full"
       style={{
         border: '1px solid rgba(255,255,255,0.07)',
         backgroundColor: 'rgba(255,255,255,0.02)',
@@ -56,7 +56,7 @@ function PillGroup<T extends string>({
             onClick={() => onChange(opt.value)}
             aria-pressed={active}
             aria-label={`${groupLabel}: ${opt.label}`}
-            className="px-3 py-1.5 text-xs font-semibold transition-all duration-150 cursor-pointer rounded-md"
+            className="px-3 py-1.5 phone:flex-auto phone:min-h-10 text-xs font-semibold transition-all duration-150 cursor-pointer rounded-md"
             style={{
               backgroundColor: active
                 ? 'var(--brand-green)'
@@ -182,7 +182,7 @@ export default function Heatmap() {
 
   return (
     <div
-      className="wood-grain flex flex-col items-center gap-7 px-6 py-10 min-h-[calc(100vh-60px)]"
+      className="wood-grain flex flex-col items-center gap-7 px-6 py-10 phone:gap-5 phone:px-4 phone:pt-5 phone:pb-[calc(24px+env(safe-area-inset-bottom))] min-h-[calc(100dvh-var(--nav-h))]"
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
       {/* Header */}
@@ -234,7 +234,7 @@ export default function Heatmap() {
         <>
           {/* Filter bar */}
           <div
-            className="flex flex-wrap gap-4 justify-center p-4 rounded-2xl"
+            className="flex flex-wrap gap-4 justify-center p-4 phone:p-3 phone:w-full rounded-2xl"
             style={{
               background: 'rgba(255,255,255,0.02)',
               border: '1px solid rgba(255,255,255,0.06)',
@@ -246,7 +246,7 @@ export default function Heatmap() {
               { label: 'Square type', el: <PillGroup options={MOVETYPE_OPTIONS} value={moveType}     onChange={setMoveType}     groupLabel="Square type" /> },
               { label: 'Result',      el: <PillGroup options={RESULT_OPTIONS}   value={resultFilter} onChange={setResultFilter} groupLabel="Result" /> },
             ].map(({ label, el }) => (
-              <div key={label} className="flex flex-col items-start gap-1.5">
+              <div key={label} className="flex flex-col items-start gap-1.5 phone:w-full">
                 <span
                   className="text-xs font-semibold uppercase tracking-widest px-1"
                   style={{ color: 'var(--text-secondary)', letterSpacing: '0.08em', opacity: 0.7 }}
