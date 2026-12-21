@@ -18,7 +18,7 @@ export interface HighlightEntry {
   userColor: 'w' | 'b' | null;
 }
 
-function userColorIn(game: ParsedGame, username: string): 'w' | 'b' | null {
+export function userColorIn(game: ParsedGame, username: string): 'w' | 'b' | null {
   const u = username.toLowerCase();
   if (game.white.toLowerCase() === u) return 'w';
   if (game.black.toLowerCase() === u) return 'b';
