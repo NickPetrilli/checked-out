@@ -367,7 +367,7 @@ export default function Insights() {
 
   return (
     <main
-      className="wood-grain flex flex-col items-center gap-5 px-3 sm:px-6 py-8 min-h-[calc(100vh-60px)]"
+      className="wood-grain flex flex-col items-center gap-5 px-3 sm:px-6 py-8 min-h-[calc(100dvh-var(--nav-h))]"
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
       <div className="text-center flex flex-col gap-2">
