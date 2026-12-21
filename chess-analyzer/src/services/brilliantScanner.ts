@@ -1,33 +1,32 @@
-// Background scanner: runs every loaded game through Stockfish (on its own
-// worker, so Game Review stays responsive) and saves the analysis, from which
-// the Brilliants page reads brilliant / great moves.
+// Background scanner: runs loaded games through Stockfish (several at once,
+// stepping aside while Game Review is working) and saves the analysis, from
+// which the Brilliants page reads brilliant / great moves.
 //
 // The scanner is a module-level singleton, so it keeps running while the user
 // moves between pages. Already-analyzed games are skipped, so stopping and
 // starting again picks up where it left off — even after a page reload.
 
 import type { ParsedGame } from '../types/chess';
-import { getScanEngine } from './stockfish';
-import { analyzePositions, saveAnalysis } from './gameAnalysis';
-import { getManyCachedAnalyses } from './analysisCache';
+import { POOL_SIZE, pooledEngine } from './stockfish';
+import { scanPositions, saveAnalysis } from './gameAnalysis';
+import { getCachedAnalysis, getManyCachedAnalyses } from './analysisCache';
 import { parsePlies } from './moveClassifier';
 
 export type ScanStatus = 'idle' | 'running' | 'paused' | 'done' | 'error';
 
 export interface ScanState {
   status: ScanStatus;
-  /** Games in this scan (already-analyzed ones included). */
+  /** Games this scan will analyze. */
   total: number;
-  /** Games analyzed (including those that were already cached). */
+  /** Games finished so far. */
   done: number;
   /** Games newly analyzed in this run. */
   analyzedThisRun: number;
-  /** Position progress inside the current game. */
-  currentGameId: string | null;
+  /** Positions analyzed, and in total, across the games under way. */
   currentPos: number;
   currentTotal: number;
   depth: number;
-  /** Average ms per newly analyzed game (for the ETA). */
+  /** Time per newly analyzed game, with several running at once (for the ETA). */
   avgGameMs: number | null;
   error: string | null;
 }
@@ -40,12 +39,20 @@ export const SCAN_DEPTHS = [
 
 export const DEFAULT_SCAN_DEPTH = 12;
 
+/** How many games one scan takes on, newest first. Scanning again continues with the next ones. */
+export const SCAN_LIMITS = [
+  { limit: 25,       label: '25' },
+  { limit: 100,      label: '100' },
+  { limit: Infinity, label: 'All' },
+] as const;
+
+export const DEFAULT_SCAN_LIMIT = 25;
+
 let state: ScanState = {
   status: 'idle',
   total: 0,
   done: 0,
   analyzedThisRun: 0,
-  currentGameId: null,
   currentPos: 0,
   currentTotal: 0,
   depth: DEFAULT_SCAN_DEPTH,
@@ -70,71 +77,96 @@ export function subscribeScan(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-export async function startScan(games: ParsedGame[], depth = DEFAULT_SCAN_DEPTH): Promise<void> {
+/** Analyzes the newest `limit` games that haven't been analyzed yet. */
+export async function startScan(
+  games: ParsedGame[],
+  depth = DEFAULT_SCAN_DEPTH,
+  limit: number = DEFAULT_SCAN_LIMIT,
+): Promise<void> {
   const token = ++runToken;
   const cancelled = () => token !== runToken;
 
   set({
-    status: 'running', total: games.length, done: 0, analyzedThisRun: 0,
-    currentGameId: null, currentPos: 0, currentTotal: 0, depth, error: null,
+    status: 'running', total: Math.min(games.length, limit), done: 0, analyzedThisRun: 0,
+    currentPos: 0, currentTotal: 0, depth, error: null,
   });
 
   const cached = await getManyCachedAnalyses(games.map((g) => g.id));
   if (cancelled()) return;
 
-  const queue = games.filter((g) => !cached.has(g.id));
-  set({ done: games.length - queue.length });
+  const queue = games.filter((g) => !cached.has(g.id)).slice(0, limit);
+  set({ total: queue.length });
 
-  const engine = getScanEngine();
   try {
-    await engine.ready();
+    await pooledEngine(0).ready();
   } catch (err) {
     if (!cancelled()) set({ status: 'error', error: err instanceof Error ? err.message : 'Chess engine failed to load.' });
     return;
   }
 
-  let totalMs = 0;
+  // One game per engine, newest first
+  const started  = performance.now();
+  const underway = new Map<string, { pos: number; total: number }>();
+  let next     = 0;
   let analyzed = 0;
 
-  for (const game of queue) {
-    if (cancelled()) return;
-
-    let parsed: ReturnType<typeof parsePlies>;
-    try {
-      parsed = parsePlies(game.pgn);
-    } catch {
-      set({ done: state.done + 1 }); // unparseable PGN: count it and move on
-      continue;
+  const showPositions = () => {
+    let currentPos = 0;
+    let currentTotal = 0;
+    for (const g of underway.values()) {
+      currentPos   += g.pos;
+      currentTotal += g.total;
     }
+    set({ currentPos, currentTotal });
+  };
 
-    const started = performance.now();
-    set({ currentGameId: game.id, currentPos: 0, currentTotal: parsed.fens.length });
+  await Promise.all(Array.from({ length: POOL_SIZE }, async (_, lane) => {
+    while (next < queue.length && !cancelled()) {
+      const game = queue[next++];
 
-    const evals = await analyzePositions(engine, parsed.fens, {
-      depth,
-      isCancelled: cancelled,
-      onPosition: (i) => { if (!cancelled()) set({ currentPos: i + 1 }); },
-    });
-    if (!evals || cancelled()) return;
+      // Game Review may have saved it since the scan began
+      if (await getCachedAnalysis(game.id)) {
+        if (!cancelled()) set({ done: state.done + 1 });
+        continue;
+      }
 
-    if (evals.every(Boolean)) await saveAnalysis(game, parsed.plies, evals, depth);
-    if (cancelled()) return;
+      let parsed: ReturnType<typeof parsePlies>;
+      try {
+        parsed = parsePlies(game.pgn);
+      } catch {
+        if (!cancelled()) set({ done: state.done + 1 }); // unparseable PGN: count it and move on
+        continue;
+      }
 
-    totalMs += performance.now() - started;
-    analyzed++;
-    set({
-      done: state.done + 1,
-      analyzedThisRun: analyzed,
-      avgGameMs: totalMs / analyzed,
-    });
-  }
+      const progress = { pos: 0, total: parsed.fens.length };
+      underway.set(game.id, progress);
+      const evals = await scanPositions(pooledEngine(lane), parsed.fens, {
+        depth,
+        isCancelled: cancelled,
+        onPosition: () => { progress.pos++; showPositions(); },
+      });
+      if (!evals || cancelled()) return;
 
-  set({ status: 'done', currentGameId: null, currentPos: 0, currentTotal: 0 });
+      if (evals.every(Boolean)) await saveAnalysis(game, parsed.plies, evals, depth);
+      if (cancelled()) return;
+
+      underway.delete(game.id);
+      analyzed++;
+      set({
+        done: state.done + 1,
+        analyzedThisRun: analyzed,
+        avgGameMs: (performance.now() - started) / analyzed,
+      });
+    }
+  }));
+  if (cancelled()) return;
+
+  set({ status: 'done', currentPos: 0, currentTotal: 0 });
 }
 
 /** Stops after the current position; finished games stay saved. */
 export function pauseScan(): void {
   if (state.status !== 'running') return;
   runToken++;
-  set({ status: 'paused', currentGameId: null, currentPos: 0, currentTotal: 0 });
+  set({ status: 'paused', currentPos: 0, currentTotal: 0 });
 }

@@ -20,7 +20,7 @@ import {
   classifyGame, summarizeGame, parsePlies, pvToSan, winPct, uciToSan, moveToUci, CLASS_ORDER,
   type Ply, type PositionEval, type MoveAnalysis, type MoveClass, type SideSummary,
 } from '../services/moveClassifier';
-import { analyzePositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
+import { reviewPositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
 import { getCachedAnalysis } from '../services/analysisCache';
 import { formatEvalLabel, EvalBar } from '../utils/evalBar';
 import { BOARD_THEMES, loadSavedTheme } from '../utils/boardThemes';
@@ -1027,13 +1027,12 @@ export default function Analyzer() {
         return;
       }
 
-      const result = await analyzePositions(mainEngine, newFens, {
+      const result = await reviewPositions(newFens, {
         depth: REVIEW_DEPTH,
         isCancelled: () => cancelRef.current !== token,
-        onPosition: (i, ev) => {
-          if (cancelRef.current !== token) return;
+        onProgress: (done, ev) => {
           setEvals([...ev]);
-          setAnalysisDone(i + 1);
+          setAnalysisDone(done);
         },
       });
       if (!result || cancelRef.current !== token) return;
