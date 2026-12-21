@@ -16,9 +16,9 @@ import { PIECE_SETS, loadSavedPieceSet, getKingThumbnail } from '../utils/pieceS
 import { BOARD_THEMES, loadSavedTheme } from '../utils/boardThemes';
 import type { BoardTheme } from '../utils/boardThemes';
 import { detectOpening } from '../utils/openings';
+import { scrollWithin } from '../utils/scrollWithin';
 
 const STARTING_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
-const RIGHT_WIDTH  = 340;
 
 const ELO_PRESETS = [
   { elo: 500,  label: 'Beginner',     skill: 1  },
@@ -174,6 +174,7 @@ export default function Playground() {
 
   // ── Refs ───────────────────────────────────────────────────────────────────
   const activeMoveRef   = useRef<HTMLButtonElement>(null);
+  const moveListRef     = useRef<HTMLOListElement>(null);
   const themePickerRef  = useRef<HTMLDivElement>(null);
   const piecePickerRef  = useRef<HTMLDivElement>(null);
   const botMoveTokenRef = useRef(0);
@@ -232,6 +233,8 @@ export default function Playground() {
   const gameInProgress = playMode === 'bot' && colorPickerDone && !gameResult && !isOver;
   const engineVisible  = !gameInProgress || assist;
   const material       = useMemo(() => materialFromFen(currentFen), [currentFen]);
+  // Phones: once a bot game starts, its setup controls move below the board
+  const setupOrder = playMode === 'bot' && colorPickerDone ? 'phone:order-2' : '';
   const showGameResult   = playMode === 'bot' && !!gameResult;
 
   // ── Effects ────────────────────────────────────────────────────────────────
@@ -243,7 +246,7 @@ export default function Playground() {
   }, [cursor]);
 
   useEffect(() => {
-    activeMoveRef.current?.scrollIntoView({ block: 'nearest' });
+    scrollWithin(moveListRef.current, activeMoveRef.current);
   }, [cursor]);
 
   useEffect(() => {
@@ -459,6 +462,7 @@ export default function Playground() {
   const handleColorSelect = useCallback((color: 'w' | 'b') => {
     setPlayerColor(color);
     setColorPickerDone(true);
+    window.scrollTo(0, 0);
     setFlipped(color === 'b'); // your pieces at the bottom, like Chess.com
     if (color === 'b') {
       scheduleBotMove(STARTING_FEN, 'b', activeElo);
@@ -509,6 +513,7 @@ export default function Playground() {
     setPendingPromotion(null);
     if (newMode !== undefined) setPlayMode(newMode);
     if (newElo  !== undefined) setActiveElo(newElo);
+    window.scrollTo(0, 0); // phones: the setup controls are back above the board
   }
 
   function handleReset() {
@@ -631,20 +636,23 @@ export default function Playground() {
 
   return (
     <div
-      className="wood-grain flex h-[calc(100vh-60px)] overflow-hidden"
+      className="wood-grain flex h-[calc(100dvh-var(--nav-h))] overflow-hidden phone:flex-col phone:h-auto phone:min-h-[calc(100dvh-var(--nav-h))] phone:overflow-visible phone:[overflow-anchor:none] phone:pb-[var(--bottom-bar-h)]"
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
+      {/* Phones: one scrolling column. <main> becomes display: contents there so
+          the board options can be ordered after the analysis panel. */}
+
       {/* ── Center: board area ───────────────────────────────────────────── */}
       <main
         aria-label="Playground chess board"
-        className="wood-grain flex flex-col items-center justify-start gap-2 p-4 overflow-y-auto flex-1 min-w-0"
+        className="wood-grain flex flex-col items-center justify-start gap-2 p-4 overflow-y-auto flex-1 min-w-0 phone:contents"
         style={{ backgroundColor: 'var(--bg-primary)' }}
       >
-        <div className="flex flex-col w-full mx-auto" style={{ maxWidth: boardAreaMaxWidth }}>
+        <div className="flex flex-col w-full mx-auto phone:contents" style={{ maxWidth: boardAreaMaxWidth }}>
 
           {/* Mode toggle */}
           <div
-            className="flex justify-center mb-3"
+            className={`flex justify-center mx-auto mb-3 phone:mt-2 phone:[&>button]:min-h-10 ${setupOrder}`}
             style={{
               padding: 3,
               borderRadius: 10,
@@ -653,7 +661,6 @@ export default function Playground() {
               display: 'inline-flex',
               alignSelf: 'center',
               width: 'fit-content',
-              margin: '0 auto 12px',
             }}
           >
             {(['bot', 'freeplay'] as const).map(mode => (
@@ -696,7 +703,7 @@ export default function Playground() {
 
           {/* Bot strength selector (bot mode only) */}
           {playMode === 'bot' && (
-            <div className="flex items-center justify-center gap-3 mb-3">
+            <div className={`flex items-center justify-center gap-3 mb-3 phone:px-3 phone:[&>select]:min-h-10 ${setupOrder}`}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
                 Bot Strength
               </span>
@@ -773,7 +780,7 @@ export default function Playground() {
           )}
 
           {/* Sound + Theme + Piece pickers — top-right above board */}
-          <div className="flex justify-end mb-1 gap-1">
+          <div className="flex justify-end mb-1 gap-1 phone:order-3 phone:justify-center phone:mt-2 phone:[&_button]:min-h-10">
             <SoundToggle />
 
             {/* Piece picker */}
@@ -790,7 +797,7 @@ export default function Playground() {
               </button>
               {piecePickerOpen && (
                 <div
-                  className="absolute right-0 top-full mt-1 z-50 rounded-lg shadow-2xl p-3"
+                  className="absolute right-0 top-full mt-1 phone:top-auto phone:bottom-full phone:mt-0 phone:mb-1 z-50 rounded-lg shadow-2xl p-3"
                   style={{
                     backgroundColor: 'var(--bg-tertiary)',
                     border: '1px solid rgba(255,255,255,0.08)',
@@ -844,7 +851,7 @@ export default function Playground() {
               </button>
               {themePickerOpen && (
                 <div
-                  className="absolute right-0 top-full mt-1 z-50 rounded-lg shadow-2xl p-3 w-56"
+                  className="absolute right-0 top-full mt-1 phone:top-auto phone:bottom-full phone:mt-0 phone:mb-1 z-50 rounded-lg shadow-2xl p-3 w-56"
                   style={{
                     backgroundColor: 'var(--bg-tertiary)',
                     border: '1px solid rgba(255,255,255,0.08)',
@@ -896,11 +903,11 @@ export default function Playground() {
           {(playMode === 'freeplay' || colorPickerDone) && renderPlayerBar(topColor)}
 
           {/* Eval bar + board + game-result overlay */}
-          <div className="flex items-stretch gap-1.5 relative">
+          <div className="flex items-stretch gap-1.5 relative phone:gap-1 phone:pr-1 phone:w-full phone:mx-auto phone:max-w-[calc(100svh-var(--nav-h)-var(--bottom-bar-h))]">
             {engineVisible
               ? <EvalBar score={multiPV?.lines[0]?.score} flipped={flipped} />
               : <div aria-hidden="true" style={{ width: 20, flexShrink: 0 }} />}
-            <div className="flex-1 relative">
+            <div className="flex-1 min-w-0 relative">
               <ChessBoard
                 fen={currentFen}
                 onMove={handleDragMove}
@@ -967,10 +974,10 @@ export default function Playground() {
                   }}
                 >
                   <div
+                    className="px-9 py-7 phone:px-4 phone:py-5"
                     style={{
                       background: 'rgba(18, 10, 4, 0.92)',
                       borderRadius: 16,
-                      padding: '28px 36px',
                       textAlign: 'center',
                       border: '1px solid rgba(212,168,67,0.18)',
                       boxShadow: '0 20px 60px rgba(0,0,0,0.8), 0 0 0 1px rgba(255,255,255,0.04)',
@@ -1039,7 +1046,7 @@ export default function Playground() {
           )}
 
           {/* Navigation controls */}
-          <div role="group" aria-label="Move navigation" className="flex items-center justify-center gap-1 mt-1">
+          <div role="group" aria-label="Move navigation" className="flex items-center justify-center gap-1 mt-1 phone-bottom-bar">
             {([
               { label: '⏮', aria: 'Go to start',     action: () => goTo(0),             disabled: cursor === 0 || botThinking },
               { label: '◀', aria: 'Previous move',   action: () => goTo(cursor - 1),     disabled: cursor === 0 || botThinking },
@@ -1108,14 +1115,14 @@ export default function Playground() {
           )}
 
           {/* Hint button */}
-          <div className="flex justify-center mt-2">
+          <div className="flex justify-center mt-2 phone:mb-3">
             <button
               onClick={handleHint}
               disabled={multiPVLoading || isOver || botThinking}
               aria-label={hintIsActive ? 'Hide hint' : 'Show hint'}
               title="Hint"
+              className="flex items-center gap-1.5 phone:min-h-10"
               style={{
-                display: 'flex', alignItems: 'center', gap: 6,
                 padding: '5px 14px', borderRadius: 4,
                 border: '1px solid var(--bg-surface)',
                 background: 'transparent',
@@ -1150,9 +1157,8 @@ export default function Playground() {
       {/* ── Right: best moves + move history ────────────────────────────── */}
       <aside
         aria-label="Analysis panel"
-        className="wood-grain shrink-0 flex flex-col overflow-hidden"
+        className="wood-grain shrink-0 flex flex-col overflow-hidden w-[340px] phone:w-full phone:order-1 phone:mb-3"
         style={{
-          width: RIGHT_WIDTH,
           backgroundColor: 'var(--bg-secondary)',
           borderLeft: '1px solid rgba(255,255,255,0.05)',
         }}
@@ -1265,8 +1271,9 @@ export default function Playground() {
         {/* ── Move history ─────────────────────────────────────────────── */}
         {history.length === 0 ? null : (
           <ol
+            ref={moveListRef}
             aria-label="Move history"
-            className="move-list overflow-y-auto flex-1 min-h-0 list-none m-0 p-0"
+            className="move-list overflow-y-auto flex-1 min-h-0 list-none m-0 p-0 phone:flex-none phone:max-h-[45dvh]"
           >
             {movePairs.map(([white, black], pairIdx) => {
               const wi      = pairIdx * 2;
@@ -1294,7 +1301,7 @@ export default function Playground() {
                         onClick={() => !botThinking && setCursor(wi + 1)}
                         aria-label={`Move ${pairIdx + 1} white: ${white.san}`}
                         aria-current={wActive ? 'true' : undefined}
-                        className="move-btn"
+                        className="move-btn phone:min-h-10"
                         style={{
                           flex: 1, display: 'flex', alignItems: 'center',
                           padding: '4px 8px',
@@ -1317,7 +1324,7 @@ export default function Playground() {
                         onClick={() => !botThinking && setCursor(bi + 1)}
                         aria-label={`Move ${pairIdx + 1} black: ${black.san}`}
                         aria-current={bActive ? 'true' : undefined}
-                        className="move-btn"
+                        className="move-btn phone:min-h-10"
                         style={{
                           flex: 1, display: 'flex', alignItems: 'center',
                           padding: '4px 8px',
