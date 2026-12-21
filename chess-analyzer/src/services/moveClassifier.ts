@@ -8,6 +8,7 @@
 import { Chess } from 'chess.js';
 import type { Move, Square, PieceSymbol } from 'chess.js';
 import { isBookLine } from '../utils/openings';
+import { STAGES, gradeStage, stageBoundaries, stageOfPly, type Stage, type StageGrades } from './gameStages';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,7 @@ export type MoveClass =
   | 'excellent'
   | 'good'
   | 'book'
+  | 'tricky'
   | 'inaccuracy'
   | 'mistake'
   | 'miss'
@@ -334,6 +336,42 @@ export function terminalEval(fen: string): PositionEval | null {
 
 // ── Classification ───────────────────────────────────────────────────────────
 
+/** Win % the opponent must lose by missing their one good reply (the same gap as Great). */
+const TRICKY_GAP = 15;
+
+/**
+ * Tricky (!?): a move that isn't the engine's choice but costs little, and
+ * leaves the opponent with a single good reply that isn't obvious. The caller
+ * has already checked the cost; this looks at the reply.
+ *
+ * The opponent's best reply has to pass the same tests as a Great move (every
+ * alternative throws away a big chunk of the result), and it can't be
+ * something anyone would play: taking the piece that just moved, grabbing a
+ * hanging piece, or getting out of check with few options.
+ */
+function isTricky(ply: Ply, after: PositionEval): boolean {
+  const [reply, alternative] = after.lines;
+  if (!reply || !alternative) return false;
+
+  const opponent = ply.color === 'w' ? 'b' : 'w';
+  const replyWin = moverWin(reply.score, opponent);
+  const otherWin = moverWin(alternative.score, opponent);
+  if (replyWin < 45 || otherWin > 65 || replyWin - otherWin < TRICKY_GAP) return false;
+
+  const to = reply.uci.slice(2, 4);
+  if (to === ply.to) return false;
+
+  try {
+    const pos = new Chess(ply.fenAfter);
+    if (pos.inCheck() && pos.moves().length <= 3) return false;
+    const victim = pos.get(to as Square);
+    if (victim && VALUE[victim.type] >= 3 && see(pos, to as Square) >= VALUE[victim.type] - 1) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function classifyOne(
   plies: Ply[],
   evals: (PositionEval | null)[],
@@ -417,6 +455,8 @@ function classifyOne(
   else if (loss <= MISTAKE_MAX)    classification = 'mistake';
   else                             classification = 'blunder';
 
+  if (loss <= INACCURACY_MAX && isTricky(ply, after)) classification = 'tricky';
+
   // Miss: the opponent just erred and this move failed to punish it — you end
   // up no worse than before their error, but gave the opportunity back.
   if ((classification === 'mistake' || classification === 'blunder') && prev && prev.loss >= INACCURACY_MAX) {
@@ -444,18 +484,20 @@ export function classifyGame(
 
 export const CLASS_ORDER: MoveClass[] = [
   'brilliant', 'great', 'best', 'excellent', 'good', 'book',
-  'inaccuracy', 'mistake', 'miss', 'blunder',
+  'tricky', 'inaccuracy', 'mistake', 'miss', 'blunder',
 ];
 
 export interface SideSummary {
   accuracy: number | null;
   counts: Record<MoveClass, number>;
+  /** Grade per stage; null where the stage wasn't reached or was too short. */
+  stages: StageGrades;
 }
 
 function emptyCounts(): Record<MoveClass, number> {
   return {
     brilliant: 0, great: 0, best: 0, excellent: 0, good: 0, book: 0,
-    inaccuracy: 0, mistake: 0, miss: 0, blunder: 0, forced: 0,
+    tricky: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0, forced: 0,
   };
 }
 
@@ -465,11 +507,27 @@ function stddev(xs: number[]): number {
   return Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / xs.length);
 }
 
+interface RatedMove {
+  classification: MoveClass;
+  accuracy: number;
+  weight: number;
+  stage: Stage;
+}
+
 /**
- * Game accuracy per side: average of a volatility-weighted mean and the
+ * Accuracy over a set of moves: average of a volatility-weighted mean and the
  * harmonic mean of per-move accuracies (Lichess method). Big swings in sharp
  * positions weigh more; a few blunders drag the harmonic mean down hard.
  */
+function combinedAccuracy(moves: RatedMove[]): number | null {
+  if (moves.length === 0) return null;
+  const wSum     = moves.reduce((acc, m) => acc + m.weight, 0);
+  const weighted = moves.reduce((acc, m) => acc + m.accuracy * m.weight, 0) / wSum;
+  const harmonic = moves.length / moves.reduce((acc, m) => acc + 1 / Math.max(m.accuracy, 1), 0);
+  return (weighted + harmonic) / 2;
+}
+
+/** Accuracy, class counts and stage grades per side. */
 export function summarizeGame(
   plies: Ply[],
   evals: (PositionEval | null)[],
@@ -477,31 +535,35 @@ export function summarizeGame(
 ): { w: SideSummary; b: SideSummary } {
   const wins = evals.map((e) => (e ? winPct(e.score) : null));
   const windowSize = Math.max(2, Math.min(8, Math.floor(plies.length / 10)));
+  const boundaries = stageBoundaries(plies);
 
-  const result = {
-    w: { accs: [] as number[], weights: [] as number[], counts: emptyCounts() },
-    b: { accs: [] as number[], weights: [] as number[], counts: emptyCounts() },
-  };
+  const moves: Record<'w' | 'b', RatedMove[]> = { w: [], b: [] };
 
   for (let i = 0; i < plies.length; i++) {
     const a = analysis[i];
     if (!a) continue;
-    const side = result[plies[i].color];
-    side.counts[a.classification]++;
 
     const lo = Math.max(0, i + 1 - Math.ceil(windowSize / 2));
     const window = wins.slice(lo, lo + windowSize).filter((x): x is number => x !== null);
-    side.accs.push(a.accuracy);
-    side.weights.push(Math.max(0.5, Math.min(12, stddev(window))));
+    moves[plies[i].color].push({
+      classification: a.classification,
+      accuracy: a.accuracy,
+      weight: Math.max(0.5, Math.min(12, stddev(window))),
+      stage: stageOfPly(i, boundaries),
+    });
   }
 
-  function finish(s: typeof result.w): SideSummary {
-    if (s.accs.length === 0) return { accuracy: null, counts: s.counts };
-    const wSum     = s.weights.reduce((a, b) => a + b, 0);
-    const weighted = s.accs.reduce((acc, x, k) => acc + x * s.weights[k], 0) / wSum;
-    const harmonic = s.accs.length / s.accs.reduce((acc, x) => acc + 1 / Math.max(x, 1), 0);
-    return { accuracy: (weighted + harmonic) / 2, counts: s.counts };
+  function finish(side: RatedMove[]): SideSummary {
+    const counts = emptyCounts();
+    for (const m of side) counts[m.classification]++;
+
+    const stages: StageGrades = { opening: null, middlegame: null, endgame: null };
+    for (const stage of STAGES) {
+      const inStage = side.filter((m) => m.stage === stage);
+      stages[stage] = gradeStage(inStage.map((m) => m.classification), combinedAccuracy(inStage));
+    }
+    return { accuracy: combinedAccuracy(side), counts, stages };
   }
 
-  return { w: finish(result.w), b: finish(result.b) };
+  return { w: finish(moves.w), b: finish(moves.b) };
 }

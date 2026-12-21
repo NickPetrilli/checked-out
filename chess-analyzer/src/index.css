@@ -53,6 +53,7 @@
   --move-best:       #81b64c;
   --move-excellent:  #96bc4b;
   --move-good:       #8fae7a;
+  --move-tricky:     #a678c8;
   --move-inaccuracy: #f6c640;
   --move-mistake:    #e58c2a;
   --move-blunder:    #d63d2e;
@@ -95,6 +96,7 @@
   --color-move-best:       var(--move-best);
   --color-move-excellent:  var(--move-excellent);
   --color-move-good:       var(--move-good);
+  --color-move-tricky:     var(--move-tricky);
   --color-move-inaccuracy: var(--move-inaccuracy);
   --color-move-mistake:    var(--move-mistake);
   --color-move-blunder:    var(--move-blunder);

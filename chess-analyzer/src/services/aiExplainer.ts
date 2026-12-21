@@ -44,6 +44,14 @@ function buildUserPrompt(params: ExplainParams): string {
     );
   }
 
+  if (classification === 'tricky') {
+    return (
+      `The player just played ${movePlayed} (move ${moveNumber}, ${playerColor}) in this position (FEN: ${fen}). ` +
+      `This was a tricky move: not the engine's first choice (that was ${bestMove}), but it costs little and leaves the opponent with only one good reply. ` +
+      `Explain in plain English: what problem it sets the opponent, what goes wrong if they miss the right reply, and what ${bestMove} would have done better.`
+    );
+  }
+
   const label = classification.charAt(0).toUpperCase() + classification.slice(1);
   return (
     `The player just played ${movePlayed} (move ${moveNumber}, ${playerColor}) in this position (FEN: ${fen}). ` +

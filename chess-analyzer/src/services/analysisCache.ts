@@ -7,7 +7,7 @@ import type { PositionEval } from './moveClassifier';
 /** Bump when the stored eval format changes (invalidates every entry). */
 export const EVAL_FORMAT_VERSION = 1;
 /** Bump when classification rules change (recomputes stored highlights from evals). */
-export const CLASSIFIER_VERSION = 5;
+export const CLASSIFIER_VERSION = 6;
 
 export interface MoveHighlight {
   ply: number;          // index into the game's plies
