@@ -6,7 +6,7 @@ import ClassificationIcon from '../components/ClassificationIcon';
 import MiniBoard from '../components/MiniBoard';
 import { useHighlightIndex, useScanState, type HighlightEntry } from '../hooks/useBrilliants';
 import {
-  startScan, pauseScan, SCAN_DEPTHS, DEFAULT_SCAN_DEPTH,
+  startScan, pauseScan, SCAN_DEPTHS, DEFAULT_SCAN_DEPTH, SCAN_LIMITS, DEFAULT_SCAN_LIMIT,
 } from '../services/brilliantScanner';
 import { loadSavedTheme } from '../utils/boardThemes';
 import { loadSavedPieceSet } from '../utils/pieceSets';
@@ -100,12 +100,14 @@ function MoveCard({ entry, onOpen, theme, pieceSet }: MoveCardProps) {
 
 // ── Scan panel ───────────────────────────────────────────────────────────────
 
-function ScanPanel({ games }: { games: ParsedGame[] }) {
+function ScanPanel({ games, analyzedCount }: { games: ParsedGame[]; analyzedCount: number }) {
   const scan = useScanState();
+  const [limit, setLimit] = useState<number>(DEFAULT_SCAN_LIMIT);
   const [depth, setDepth] = useState<number>(scan.status === 'running' ? scan.depth : DEFAULT_SCAN_DEPTH);
 
   const running   = scan.status === 'running';
   const remaining = Math.max(0, scan.total - scan.done);
+  const unscanned = games.length - analyzedCount;
   const pct       = scan.total > 0 ? (scan.done / scan.total) * 100 : 0;
   const eta       = running && scan.avgGameMs && remaining > 0 ? formatDuration(scan.avgGameMs * remaining) : null;
 
@@ -123,7 +125,23 @@ function ScanPanel({ games }: { games: ParsedGame[] }) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+            Games
+            <select
+              value={String(limit)}
+              onChange={(e) => setLimit(Number(e.target.value))}
+              disabled={running}
+              className="input-premium px-2 py-1.5 text-xs cursor-pointer disabled:cursor-not-allowed"
+            >
+              {SCAN_LIMITS.map((l) => (
+                <option key={l.label} value={String(l.limit)}>
+                  {l.limit === Infinity ? 'All' : `Newest ${l.label}`}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <div role="radiogroup" aria-label="Analysis depth" className="flex rounded-lg overflow-hidden" style={{ border: '1px solid rgba(255,255,255,0.08)' }}>
             {SCAN_DEPTHS.map((d) => (
               <button
@@ -151,12 +169,12 @@ function ScanPanel({ games }: { games: ParsedGame[] }) {
             </button>
           ) : (
             <button
-              onClick={() => void startScan(games, depth)}
+              onClick={() => void startScan(games, depth, limit)}
               className="btn-primary text-sm flex items-center gap-1.5"
-              disabled={games.length === 0}
+              disabled={unscanned === 0}
             >
               {scan.status === 'paused' ? <RotateCw className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {scan.status === 'paused' ? 'Resume scan' : scan.status === 'done' ? 'Scan again' : 'Start scan'}
+              {scan.status === 'paused' ? 'Resume scan' : analyzedCount > 0 ? 'Scan more' : 'Start scan'}
             </button>
           )}
         </div>
@@ -166,15 +184,10 @@ function ScanPanel({ games }: { games: ParsedGame[] }) {
         <div role="status" aria-live="polite" className="flex flex-col gap-1.5">
           <div className="flex justify-between text-xs" style={{ color: 'var(--text-secondary)' }}>
             <span>
-              {scan.status === 'done'   && `All ${scan.total} games analyzed`}
+              {scan.status === 'done'   && (unscanned > 0 ? `Scan finished · ${unscanned} older ${unscanned === 1 ? 'game' : 'games'} not scanned yet` : `All ${games.length} games analyzed`)}
               {scan.status === 'paused' && `Paused · ${scan.done} of ${scan.total} games analyzed`}
               {scan.status === 'error'  && `Scan stopped: ${scan.error}`}
-              {running && (
-                <>
-                  Analyzing game {Math.min(scan.done + 1, scan.total)} of {scan.total}
-                  {scan.currentTotal > 0 && ` · position ${scan.currentPos}/${scan.currentTotal}`}
-                </>
-              )}
+              {running                  && `${scan.done} of ${scan.total} games analyzed`}
             </span>
             <span className="tabular-nums">{eta ? `~${eta} left` : `${Math.round(pct)}%`}</span>
           </div>
@@ -271,7 +284,7 @@ export default function Brilliants() {
           </div>
         </section>
 
-        <ScanPanel games={games} />
+        <ScanPanel games={games} analyzedCount={analyzedCount} />
 
         {/* Tabs */}
         <div role="tablist" aria-label="Move type" className="flex gap-1">
