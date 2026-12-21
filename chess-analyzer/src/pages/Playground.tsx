@@ -301,7 +301,7 @@ export default function Playground() {
       const entry: HistoryEntry = { san: result.san, from: result.from, to: result.to, fen: c.fen() };
       setHistory(prev => [...prev, entry]);
       setCursor(prev => prev + 1);
-      playMoveSound(result.san);
+      playMoveSound(result.san, true);
 
       if (c.isGameOver()) {
         setGameResult(determineGameResult(c, pColor));
@@ -459,6 +459,7 @@ export default function Playground() {
   const handleColorSelect = useCallback((color: 'w' | 'b') => {
     setPlayerColor(color);
     setColorPickerDone(true);
+    playSound('start');
     setFlipped(color === 'b'); // your pieces at the bottom, like Chess.com
     if (color === 'b') {
       scheduleBotMove(STARTING_FEN, 'b', activeElo);
