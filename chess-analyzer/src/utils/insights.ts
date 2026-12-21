@@ -197,7 +197,8 @@ export function buildFacts(games: ParsedGame[], username: string): FactSet {
       rating: isWhite ? game.whiteRating : game.blackRating,
       computer: game.gameType === 'computer',
       standard,
-      ending: endingOf(game.termination, outcome === 'draw'),
+      // Chess960 PGNs can fail to parse on load, which leaves `termination` empty
+      ending: endingOf(game.termination ?? pgnTag(head, 'Termination'), outcome === 'draw'),
       family: opening?.family ?? null,
       variation: opening?.variation ?? null,
     });
