@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Pause, Play, RotateCw } from 'lucide-react';
+import LoadingGames from '../components/LoadingGames';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import ClassificationIcon from '../components/ClassificationIcon';
 import MiniBoard from '../components/MiniBoard';
@@ -209,7 +210,7 @@ function ScanPanel({ games, analyzedCount }: { games: ParsedGame[]; analyzedCoun
 // ── Page ─────────────────────────────────────────────────────────────────────
 
 export default function Brilliants() {
-  const { games, username } = useChessGamesContext();
+  const { games, loading: loadingGames, username } = useChessGamesContext();
   const navigate = useNavigate();
   const { entries, analyzedCount, loading } = useHighlightIndex(games, username);
   const [tab, setTab] = useState<Tab>('brilliant');
@@ -224,6 +225,8 @@ export default function Brilliants() {
 
   const open = (e: HighlightEntry) =>
     navigate(`/analyzer?game=${encodeURIComponent(e.game.id)}&ply=${e.highlight.ply}`);
+
+  if (games.length === 0 && loadingGames) return <LoadingGames />;
 
   if (games.length === 0) {
     return (
