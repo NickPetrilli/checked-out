@@ -8,6 +8,7 @@ import Analyzer from './pages/Analyzer';
 import Heatmap from './pages/Heatmap';
 import Playground from './pages/Playground';
 import Brilliants from './pages/Brilliants';
+import Insights from './pages/Insights';
 
 // ── Nav bar ───────────────────────────────────────────────────────────────────
 
@@ -183,6 +184,18 @@ function NavBar() {
           </span>
         </NavLink>
         <NavLink
+          to="/insights"
+          aria-label="Insights"
+          className={({ isActive }) => (isActive ? active : inactive)}
+          style={({ isActive }) => isActive ? {
+            background: 'rgba(82, 176, 68, 0.14)',
+            color: 'var(--brand-green)',
+            boxShadow: '0 0 0 1px rgba(82, 176, 68, 0.2)',
+          } : {}}
+        >
+          Insights
+        </NavLink>
+        <NavLink
           to="/heatmap"
           aria-label="Move Heatmap"
           className={({ isActive }) => (isActive ? active : inactive)}
@@ -225,6 +238,7 @@ function AnimatedRoutes() {
         <Route path="/"           element={<Home />} />
         <Route path="/analyzer"   element={<Analyzer />} />
         <Route path="/brilliants" element={<Brilliants />} />
+        <Route path="/insights"   element={<Insights />} />
         <Route path="/heatmap"    element={<Heatmap />} />
         <Route path="/playground" element={<Playground />} />
       </Routes>
