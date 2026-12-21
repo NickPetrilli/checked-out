@@ -16,6 +16,7 @@ import { scrollWithin } from '../utils/scrollWithin';
 import useIsPhone from '../hooks/useIsPhone';
 import { detectOpening } from '../utils/openings';
 import { CLASS_META, CLASS_PHRASE } from '../utils/classificationMeta';
+import LoadingGames from '../components/LoadingGames';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import { ensureEngineReady, mainEngine } from '../services/stockfish';
 import { explainMove } from '../services/aiExplainer';
@@ -907,7 +908,7 @@ function EmptyState({ engineError }: { engineError: string | null }) {
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function Analyzer() {
-  const { games, selectedGame, selectGame, username, profile } = useChessGamesContext();
+  const { games, loading, selectedGame, selectGame, username, profile } = useChessGamesContext();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [plies,                setPlies]                = useState<Ply[]>([]);
@@ -1397,8 +1398,9 @@ export default function Analyzer() {
     );
   }
 
-  if (games.length === 0) {
-    return <EmptyState engineError={engineError} />;
+  // A Playground game can be reviewed without any Chess.com games loaded
+  if (games.length === 0 && plies.length === 0) {
+    return loading ? <LoadingGames /> : <EmptyState engineError={engineError} />;
   }
 
   // Board area max-width: never wider than the center column, never taller than

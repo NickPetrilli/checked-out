@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Flame, Puzzle as PuzzleIcon, Trophy } from 'lucide-react';
+import LoadingGames from '../components/LoadingGames';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import { usePuzzles } from '../hooks/usePuzzles';
 import { useScanState } from '../hooks/useBrilliants';
@@ -207,7 +208,9 @@ function Trainer({ games, username }: { games: ParsedGame[]; username: string })
 // ── Page ─────────────────────────────────────────────────────────────────────
 
 export default function Puzzles() {
-  const { games, username } = useChessGamesContext();
+  const { games, loading, username } = useChessGamesContext();
+
+  if (games.length === 0 && loading) return <LoadingGames />;
 
   return (
     <div
