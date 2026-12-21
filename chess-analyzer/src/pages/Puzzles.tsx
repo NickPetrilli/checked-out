@@ -211,7 +211,7 @@ export default function Puzzles() {
 
   return (
     <div
-      className="wood-grain flex flex-col flex-1 px-0 sm:px-6 py-3 sm:py-6 min-h-[calc(100vh-60px)]"
+      className="wood-grain flex flex-col flex-1 px-0 sm:px-6 py-3 sm:py-6 min-h-[calc(100dvh-var(--nav-h))]"
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
       {games.length === 0 ? (

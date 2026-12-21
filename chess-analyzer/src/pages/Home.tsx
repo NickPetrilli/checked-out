@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { readSession } from '../services/gameStore';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import TimeClassIcon from '../components/TimeClassIcon';
 import { TIME_CLASS_LABEL } from '../utils/timeControl';
@@ -277,7 +278,7 @@ function ProfileHeader({ profile, username }: { profile: ChessComProfile | null;
             href={profile?.url ?? `https://www.chess.com/member/${username}`}
             target="_blank"
             rel="noreferrer"
-            className="font-bold text-lg truncate hover:underline"
+            className="font-bold text-lg truncate hover:underline phone:py-1.5"
             style={{ color: 'var(--text-accent)', letterSpacing: '-0.02em' }}
           >
             {profile?.username ?? username}
@@ -397,7 +398,7 @@ export default function Home() {
     fetchGames,
   } = useChessGamesContext();
   const [inputUsername, setInputUsername] = useState(loadedUsername);
-  const [months, setMonths] = useState<number>(1);
+  const [months, setMonths] = useState<number>(() => readSession()?.months ?? 1);
 
   function handleFetch() {
     if (!inputUsername.trim()) return;
@@ -415,11 +416,11 @@ export default function Home() {
     <main
       className="wood-grain relative flex flex-col items-center px-4"
       style={{
-        minHeight: 'calc(100vh - 60px)',
+        minHeight: 'calc(100dvh - var(--nav-h))',
         backgroundColor: 'var(--bg-primary)',
         overflow: 'hidden',
         paddingTop: 40,
-        paddingBottom: 32,
+        paddingBottom: 'calc(32px + env(safe-area-inset-bottom))',
         gap: 28,
       }}
     >
@@ -479,12 +480,12 @@ export default function Home() {
         className="relative z-10 w-full grid gap-4"
         style={{
           maxWidth: 920,
-          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))',
         }}
       >
         {/* Left: Fetch Form */}
         <div
-          className="glass-card p-6 flex flex-col gap-4"
+          className="glass-card p-6 phone:p-4 flex flex-col gap-4"
           style={{
             boxShadow: '0 0 0 1px rgba(212,168,67,0.09), 0 20px 60px rgba(0,0,0,0.6)',
           }}
@@ -506,7 +507,7 @@ export default function Home() {
                 onChange={(e) => setInputUsername(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Enter your username…"
-                className="input-premium flex-1 px-4 py-2.5 text-sm"
+                className="input-premium flex-1 min-w-0 px-4 py-2.5 text-sm"
               />
               <select
                 value={months}
@@ -587,7 +588,7 @@ export default function Home() {
         {/* Right: Stats or empty state */}
         {hasGames ? (
           <div
-            className="glass-card stat-appear flex flex-col gap-4 p-6"
+            className="glass-card stat-appear flex flex-col gap-4 p-6 phone:p-4"
             style={{
               boxShadow: '0 0 0 1px rgba(212,168,67,0.09), 0 20px 60px rgba(0,0,0,0.6)',
             }}
@@ -606,7 +607,7 @@ export default function Home() {
             </div>
 
             {/* Stats grid */}
-            <div className="flex gap-3">
+            <div className="flex gap-3 phone:gap-2">
               <StatPill label="Total"  value={summary.total}   color="var(--text-accent)"    delay="0.05s" />
               <StatPill label="Wins"   value={summary.wins}    color="var(--brand-green)"     delay="0.10s" />
               <StatPill label="Losses" value={summary.losses}  color="var(--move-blunder)"    delay="0.15s" />

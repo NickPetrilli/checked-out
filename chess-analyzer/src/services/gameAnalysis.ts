@@ -1,6 +1,6 @@
 // Runs Stockfish over every position of a game and persists the result.
 
-import type { Engine } from './stockfish';
+import { POOL_SIZE, pooledEngine, type Engine } from './stockfish';
 import type { ParsedGame } from '../types/chess';
 import {
   classifyGame, parsePlies, terminalEval,
@@ -17,44 +17,98 @@ export const REVIEW_DEPTH = 15;
 /** Lines per position: the 2nd line is what lets us detect "Great" (only-move) moves. */
 const MULTI_PV = 2;
 
-export interface AnalyzeOptions {
+type Evals = (PositionEval | null)[];
+
+async function evaluateFen(engine: Engine, fen: string, depth: number): Promise<PositionEval | null> {
+  const terminal = terminalEval(fen); // game over: scored without the engine
+  if (terminal) return terminal;
+  try {
+    const res = await engine.evaluateMultiPV(fen, depth, MULTI_PV);
+    const lines = res.lines
+      .filter((l) => l.bestMove)
+      .map((l) => ({ score: l.score, uci: l.bestMove, pv: l.pv.slice(0, 10) }));
+    return { score: lines[0]?.score ?? 0, lines, depth: res.depth };
+  } catch (err) {
+    console.error(`Eval failed for "${fen}":`, err);
+    return null;
+  }
+}
+
+// Reviews in progress. The background scan waits while there are any.
+let reviews = 0;
+let onReviewsDone: (() => void)[] = [];
+const reviewsDone = () => new Promise<void>((resolve) => { onReviewsDone.push(resolve); });
+
+export interface ReviewOptions {
   depth: number;
-  onPosition?: (index: number, evals: (PositionEval | null)[]) => void;
+  /** `evals` is filled from the start of the game up to the first position still being worked on. */
+  onProgress?: (done: number, evals: Evals) => void;
   isCancelled?: () => boolean;
 }
 
 /**
- * Evaluates every FEN. Returns null if cancelled part-way.
- * Game-over positions are scored directly without the engine.
+ * Evaluates one game on all pooled engines, for Game Review. Each engine takes
+ * runs of consecutive positions, because it reuses what it found on the
+ * previous move; scattering single positions gives noisier results.
+ * Returns null if cancelled part-way.
  */
-export async function analyzePositions(
+export async function reviewPositions(
+  fens: string[],
+  { depth, onProgress, isCancelled }: ReviewOptions,
+): Promise<Evals | null> {
+  const results: (PositionEval | null | undefined)[] = new Array(fens.length).fill(undefined);
+  const evals: Evals = new Array(fens.length).fill(null);
+  let next = 0;
+  let done = 0;
+  let shown = 0;
+
+  reviews++;
+  try {
+    await Promise.all(Array.from({ length: POOL_SIZE }, async (_, lane) => {
+      const engine = pooledEngine(lane);
+      while (next < fens.length) {
+        // Long runs first, short ones last, so the engines finish together
+        const start = next;
+        next = Math.min(fens.length, start + Math.max(4, Math.ceil((fens.length - start) / (POOL_SIZE * 2))));
+        const end = next;
+        for (let i = start; i < end; i++) {
+          if (isCancelled?.()) return;
+          results[i] = await evaluateFen(engine, fens[i], depth);
+          done++;
+          while (shown < fens.length && results[shown] !== undefined) {
+            evals[shown] = results[shown] ?? null;
+            shown++;
+          }
+          if (!isCancelled?.()) onProgress?.(done, evals);
+        }
+      }
+    }));
+  } finally {
+    if (--reviews === 0) {
+      for (const resolve of onReviewsDone) resolve();
+      onReviewsDone = [];
+    }
+  }
+  return isCancelled?.() ? null : evals;
+}
+
+/**
+ * Evaluates one game on one engine, for the background scan (which runs a game
+ * per engine). Steps aside while a review is running. Returns null if cancelled.
+ */
+export async function scanPositions(
   engine: Engine,
   fens: string[],
-  { depth, onPosition, isCancelled }: AnalyzeOptions,
-): Promise<(PositionEval | null)[] | null> {
-  const evals: (PositionEval | null)[] = new Array(fens.length).fill(null);
-
-  for (let i = 0; i < fens.length; i++) {
+  { depth, onPosition, isCancelled }: { depth: number; onPosition?: () => void; isCancelled?: () => boolean },
+): Promise<Evals | null> {
+  const evals: Evals = [];
+  for (const fen of fens) {
+    while (reviews > 0 && !isCancelled?.()) await reviewsDone();
     if (isCancelled?.()) return null;
-
-    const terminal = terminalEval(fens[i]);
-    if (terminal) {
-      evals[i] = terminal;
-    } else {
-      try {
-        const res = await engine.evaluateMultiPV(fens[i], depth, MULTI_PV);
-        if (isCancelled?.()) return null;
-        const lines = res.lines
-          .filter((l) => l.bestMove)
-          .map((l) => ({ score: l.score, uci: l.bestMove, pv: l.pv.slice(0, 10) }));
-        evals[i] = { score: lines[0]?.score ?? 0, lines, depth: res.depth };
-      } catch (err) {
-        console.error(`Eval failed at position ${i}:`, err);
-      }
-    }
-    onPosition?.(i, evals);
+    evals.push(await evaluateFen(engine, fen, depth));
+    if (!isCancelled?.()) onPosition?.();
   }
-  return evals;
+  return isCancelled?.() ? null : evals;
 }
 
 export function ratingOpts(game: ParsedGame) {

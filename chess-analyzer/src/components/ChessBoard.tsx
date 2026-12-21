@@ -3,6 +3,7 @@ import { Chessboard } from 'react-chessboard';
 import type { Arrow, PieceDropHandlerArgs, PieceHandlerArgs, PieceRenderObject, SquareRenderer } from 'react-chessboard';
 import ClassificationIcon from './ClassificationIcon';
 import type { MoveClass } from '../services/moveClassifier';
+import useIsPhone from '../hooks/useIsPhone';
 
 // Dark square when (file_index + rank_index) is even: a1=dark, b1=light, etc.
 function isDark(sq: string): boolean {
@@ -50,6 +51,8 @@ export default function ChessBoard({
   onDragEnd,
   pieces,
 }: ChessBoardProps) {
+  const isPhone = useIsPhone();
+
   // Right-click highlights (Chess.com style). Stored with the FEN they belong
   // to, so they clear automatically when the position changes.
   const [marks, setMarks] = useState<{ fen: string | undefined; squares: string[] }>({ fen, squares: [] });
@@ -62,7 +65,18 @@ export default function ChessBoard({
     });
   }
 
+  function handleSquareClick(square: string) {
+    if (markedSquares.length) setMarks({ fen, squares: [] });
+    onSquareClick?.(square);
+  }
+
   function handleDrop({ sourceSquare, targetSquare }: PieceDropHandlerArgs): boolean {
+    // Touching a piece starts a drag right away, so a tap ends as a drop on the
+    // same square. Treat it as a click to make tap-to-move work on phones.
+    if (targetSquare === sourceSquare) {
+      handleSquareClick(sourceSquare);
+      return false;
+    }
     if (!targetSquare || !onMove) {
       onDragEnd?.();
       return false;
@@ -100,10 +114,6 @@ export default function ChessBoard({
         return (
           <div
             style={{ position: 'relative', width: '100%', height: '100%' }}
-            onClick={() => {
-              if (markedSquares.length) setMarks({ fen, squares: [] });
-              onSquareClick?.(square);
-            }}
           >
             {/* Right-click highlight */}
             {isMarked && (
@@ -208,16 +218,28 @@ export default function ChessBoard({
           </div>
         );
       },
-    [classificationBadge, legalMoveSquares, onSquareClick, lastMoveSquares, selectedSquare, boardOrientation, markedSquares, fen],
+    [classificationBadge, legalMoveSquares, lastMoveSquares, selectedSquare, boardOrientation, markedSquares],
   );
 
   return (
-    <div className="w-full">
+    <div
+      className={`w-full ${onMove ? 'board-live' : 'board-static'}`}
+      // A long press is not a right-click: don't mark the square or cancel the drag
+      onContextMenuCapture={(e) => {
+        if ((e.nativeEvent as PointerEvent).pointerType !== 'touch') return;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
       <Chessboard
         options={{
           position: fen ?? 'start',
           boardOrientation,
           onPieceDrop: onMove ? handleDrop : undefined,
+          // On phones, a view-only board shouldn't grab the finger that's scrolling
+          allowDragging: !!onMove || !isPhone,
+          // Not an onClick in squareRenderer: the library cancels clicks after a touch
+          onSquareClick: ({ square }) => handleSquareClick(square),
           onPieceDrag: onDragBegin ? handlePieceDrag : undefined,
           arrows,
           squareStyles,
