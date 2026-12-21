@@ -18,7 +18,7 @@ export interface HighlightEntry {
   userColor: 'w' | 'b' | null;
 }
 
-function userColorIn(game: ParsedGame, username: string): 'w' | 'b' | null {
+export function userColorIn(game: ParsedGame, username: string): 'w' | 'b' | null {
   const u = username.toLowerCase();
   if (game.white.toLowerCase() === u) return 'w';
   if (game.black.toLowerCase() === u) return 'b';
@@ -41,9 +41,18 @@ export function useHighlightIndex(games: ParsedGame[], username: string) {
     (async () => {
       const recs = await getManyCachedAnalyses(games.map((g) => g.id));
       const next = new Map<string, MoveHighlight[]>();
+      let shownAt = performance.now();
       for (const [id, rec] of recs) {
         const game = gameById.get(id);
         if (game) next.set(id, await ensureHighlights(rec, game));
+        if (!alive) return;
+        // Highlights are recomputed after a rules change, which takes a while
+        // for many games: show them as they come
+        if (performance.now() - shownAt > 400) {
+          setByGame(new Map(next));
+          await new Promise((r) => setTimeout(r));
+          shownAt = performance.now();
+        }
       }
       if (alive) {
         setByGame(next);

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { GraduationCap, Palette, RotateCcw, Check, X as XIcon } from 'lucide-react';
+import { GraduationCap, List, Palette, RotateCcw, Check, X as XIcon } from 'lucide-react';
 import { Chess } from 'chess.js';
 import type { Move, Square } from 'chess.js';
 
@@ -12,6 +12,8 @@ import ReviewReportRows from '../components/ReviewReportRows';
 import SoundToggle from '../components/SoundToggle';
 import { materialFromFen } from '../utils/material';
 import { playMoveSound, playSound } from '../services/sounds';
+import { scrollWithin } from '../utils/scrollWithin';
+import useIsPhone from '../hooks/useIsPhone';
 import { detectOpening } from '../utils/openings';
 import { CLASS_META, CLASS_PHRASE } from '../utils/classificationMeta';
 import { useChessGamesContext } from '../context/ChessGamesContext';
@@ -21,7 +23,7 @@ import {
   classifyGame, summarizeGame, parsePlies, pvToSan, winPct, uciToSan, moveToUci, CLASS_ORDER,
   type Ply, type PositionEval, type MoveAnalysis, type MoveClass, type SideSummary,
 } from '../services/moveClassifier';
-import { analyzePositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
+import { reviewPositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
 import { getCachedAnalysis } from '../services/analysisCache';
 import { formatEvalLabel, EvalBar } from '../utils/evalBar';
 import { BOARD_THEMES, loadSavedTheme } from '../utils/boardThemes';
@@ -31,7 +33,6 @@ import type { ParsedGame } from '../types/chess';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const RIGHT_WIDTH          = 340;
 const EXPLANATION_ERROR    = '__error__';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -66,10 +67,11 @@ function MoveTable({
   openingName, explanations, loadingExplainPly, onExplain,
 }: MoveTableProps) {
   const activeRef   = useRef<HTMLButtonElement>(null);
+  const listRef     = useRef<HTMLOListElement>(null);
   const isExplaining = loadingExplainPly !== null;
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: 'nearest' });
+    scrollWithin(listRef.current, activeRef.current);
   }, [currentPly]);
 
   const pairs: [Ply, number, Ply | undefined, number][] = [];
@@ -121,7 +123,7 @@ function MoveTable({
       )}
 
       {/* Move rows */}
-      <ol aria-label="Move list" className="move-list overflow-y-auto flex-1 min-h-0 list-none m-0 p-0">
+      <ol ref={listRef} aria-label="Move list" className="move-list overflow-y-auto flex-1 min-h-0 list-none m-0 p-0 phone:flex-none phone:max-h-[45dvh]">
         {pairs.map(([white, wi, black, bi]) => {
           const wA = analysis[wi];
           const bA = black ? analysis[bi] : null;
@@ -155,7 +157,7 @@ function MoveTable({
                   onClick={() => onJump(wi + 1)}
                   aria-label={`Move ${white.moveNumber} white: ${white.san}${wA ? `, ${CLASS_META[wA.classification].label}` : ''}`}
                   aria-current={wActive ? 'true' : undefined}
-                  className="move-btn"
+                  className="move-btn phone:min-h-10"
                   style={moveBtnStyle(wActive)}
                 >
                   {wA && <ClassificationIcon c={wA.classification} size={15} />}
@@ -177,7 +179,7 @@ function MoveTable({
                       disabled={isExplaining}
                       aria-label={`Ask AI coach to explain ${white.san}`}
                       title="Ask AI coach"
-                      className="shrink-0 p-1 rounded transition-colors disabled:opacity-30"
+                      className="shrink-0 p-1 phone:w-10 phone:h-10 phone:flex phone:items-center phone:justify-center rounded transition-colors disabled:opacity-30"
                       style={{
                         color: explanations[wi] !== undefined
                           ? 'var(--move-inaccuracy)'
@@ -200,7 +202,7 @@ function MoveTable({
                       onClick={() => onJump(bi + 1)}
                       aria-label={`Move ${black.moveNumber} black: ${black.san}${bA ? `, ${CLASS_META[bA.classification].label}` : ''}`}
                       aria-current={bActive ? 'true' : undefined}
-                      className="move-btn"
+                      className="move-btn phone:min-h-10"
                       style={moveBtnStyle(bActive)}
                     >
                       {bA && <ClassificationIcon c={bA.classification} size={15} />}
@@ -222,7 +224,7 @@ function MoveTable({
                           disabled={isExplaining}
                           aria-label={`Ask AI coach to explain ${black.san}`}
                           title="Ask AI coach"
-                          className="shrink-0 p-1 rounded transition-colors disabled:opacity-30"
+                          className="shrink-0 p-1 phone:w-10 phone:h-10 phone:flex phone:items-center phone:justify-center rounded transition-colors disabled:opacity-30"
                           style={{
                             color: explanations[bi] !== undefined
                               ? 'var(--move-inaccuracy)'
@@ -798,7 +800,7 @@ function EngineLines({ fen, plyEval, isAnalyzed, expanded, onToggle }: EngineLin
           onClick={onToggle}
           aria-label={expanded ? 'Collapse engine lines' : 'Expand engine lines'}
           aria-expanded={expanded}
-          className="text-xs transition-colors"
+          className="text-xs transition-colors phone:w-11 phone:h-10 phone:-my-2 phone:-mr-3"
           style={{ color: 'var(--text-secondary)' }}
         >
           {expanded ? '▲' : '▼'}
@@ -918,6 +920,7 @@ export default function Analyzer() {
   const [analysisTotal,        setAnalysisTotal]        = useState(0);
   const [engineError,          setEngineError]          = useState<string | null>(null);
   const [leftOpen,             setLeftOpen]             = useState(true);
+  const [phoneListOpen,        setPhoneListOpen]        = useState(false);
   const [flipped,              setFlipped]              = useState(false);
   const [opening,              setOpening]              = useState<string | null>(null);
   const [clocks,               setClocks]               = useState<(number | null)[]>([]);
@@ -940,6 +943,13 @@ export default function Analyzer() {
   const [panelTab,             setPanelTab]             = useState<'report' | 'analysis'>('report');
 
   const cancelRef       = useRef(0);
+
+  // On phones the game list is its own screen, shown until a game is open
+  const isPhone  = useIsPhone();
+  const listOpen = isPhone ? phoneListOpen || fens.length === 0 : leftOpen;
+
+  /** Phones: bring the board back into view after a jump from further down the page. */
+  const showBoard = () => { if (isPhone) window.scrollTo({ top: 0, behavior: 'smooth' }); };
 
   // Classifications are computed once the whole game has been evaluated
   // (each move needs the evals before and after it, plus the 2nd-best line).
@@ -1031,13 +1041,12 @@ export default function Analyzer() {
         return;
       }
 
-      const result = await analyzePositions(mainEngine, newFens, {
+      const result = await reviewPositions(newFens, {
         depth: REVIEW_DEPTH,
         isCancelled: () => cancelRef.current !== token,
-        onPosition: (i, ev) => {
-          if (cancelRef.current !== token) return;
+        onProgress: (done, ev) => {
           setEvals([...ev]);
-          setAnalysisDone(i + 1);
+          setAnalysisDone(done);
         },
       });
       if (!result || cancelRef.current !== token) return;
@@ -1157,9 +1166,11 @@ export default function Analyzer() {
   useEffect(() => {
     const prev = prevPlyRef.current;
     prevPlyRef.current = currentPly;
-    if (currentPly === prev + 1 && plies[currentPly - 1]) playMoveSound(plies[currentPly - 1].san);
+    const ply = plies[currentPly - 1];
+    // Whoever sits at the top of the board is the opponent
+    if (currentPly === prev + 1 && ply) playMoveSound(ply.san, (ply.color === 'b') !== flipped);
     else if (currentPly === prev - 1) playSound('move');
-  }, [currentPly, plies]);
+  }, [currentPly, plies, flipped]);
 
   // ── Retry ────────────────────────────────────────────────────────────────────
 
@@ -1220,8 +1231,12 @@ export default function Analyzer() {
     const uci   = moveToUci(m);
     const base  = { ...retry, fen: c.fen(), triedSan: m.san, lastMove: [m.from, m.to] as [string, string] };
 
+    const markCorrect = () => {
+      playSound('correct');
+      setRetry({ ...base, state: 'correct' });
+    };
     const markWrong = () => {
-      playSound('illegal');
+      playSound('incorrect');
       setRetry({ ...base, state: 'wrong' });
       // Put the position back so the user can try again
       setTimeout(() => {
@@ -1231,7 +1246,7 @@ export default function Analyzer() {
     };
 
     if (a && uci === a.bestUci) {
-      setRetry({ ...base, state: 'correct' });
+      markCorrect();
       return true;
     }
     if (uci === ply.uci || !a) {
@@ -1246,14 +1261,14 @@ export default function Analyzer() {
     const toMoverWin = (cp: number) => (ply.color === 'w' ? winPct(cp) : 100 - winPct(cp));
     const second = evals[retry.ply]?.lines[1];
     if (second && second.uci === uci) {
-      if (a.winBefore - toMoverWin(second.score) <= TOLERANCE) setRetry({ ...base, state: 'correct' });
+      if (a.winBefore - toMoverWin(second.score) <= TOLERANCE) markCorrect();
       else markWrong();
       return true;
     }
     setRetry({ ...base, state: 'checking' });
     void mainEngine.evaluate(c.fen(), 14).then((res) => {
       if (retryTokenRef.current !== token) return;
-      if (a.winBefore - toMoverWin(res.score) <= TOLERANCE) setRetry({ ...base, state: 'correct' });
+      if (a.winBefore - toMoverWin(res.score) <= TOLERANCE) markCorrect();
       else markWrong();
     }).catch(() => {
       if (retryTokenRef.current === token) markWrong();
@@ -1268,6 +1283,9 @@ export default function Analyzer() {
 
   const handleRetryDragBegin = useCallback((square: string) => {
     if (!retryChess) return;
+    // Touching a piece counts as picking it up. Ignore the opponent's, so
+    // tapping one to capture it keeps your own piece selected.
+    if (retryChess.get(square as Square)?.color !== retryChess.turn()) return;
     setRetrySelected(square);
     setRetryLegal(retryChess.moves({ square: square as Square, verbose: true }));
   }, [retryChess]);
@@ -1390,17 +1408,26 @@ export default function Analyzer() {
 
   return (
     <div
-      className="wood-grain flex h-[calc(100vh-60px)] overflow-hidden"
+      className="wood-grain flex h-[calc(100dvh-var(--nav-h))] overflow-hidden phone:flex-col phone:h-auto phone:min-h-[calc(100dvh-var(--nav-h))] phone:overflow-visible phone:[overflow-anchor:none] phone:pb-[var(--bottom-bar-h)]"
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
 
-      {/* ── Left: game list (collapsible) ───────────────────────────────── */}
-      {leftOpen ? (
+      {/* Phones: this is one scrolling column. <main> and the review panel become
+          display: contents there, so their children can be ordered together:
+          board, coach bubble, tabs, eval graph, report / moves, then board options. */}
+
+      {/* ── Left: game list (collapsible; a full screen on phones, where it stays
+          mounted while closed to keep its filters and scroll position) ───── */}
+      {listOpen || isPhone ? (
         <aside
           aria-label="Game list"
-          className="wood-grain shrink-0 flex flex-col p-3 overflow-hidden"
+          className={[
+            'wood-grain shrink-0 flex flex-col p-3 overflow-hidden w-72',
+            'phone:fixed phone:inset-x-0 phone:bottom-0 phone:top-[var(--nav-h)] phone:z-40 phone:w-full',
+            'phone:pb-[max(12px,env(safe-area-inset-bottom))]',
+            listOpen ? '' : 'phone:invisible',
+          ].join(' ')}
           style={{
-            width: 288,
             backgroundColor: 'var(--bg-secondary)',
             borderRight: '1px solid rgba(255,255,255,0.05)',
           }}
@@ -1413,15 +1440,19 @@ export default function Analyzer() {
               Games
             </h2>
             <button
-              onClick={() => setLeftOpen(false)}
-              aria-label="Collapse game list"
-              title="Collapse game list"
-              className="p-1 rounded text-sm transition-all duration-150 cursor-pointer"
+              onClick={() => (isPhone ? setPhoneListOpen(false) : setLeftOpen(false))}
+              aria-label={isPhone ? 'Close game list' : 'Collapse game list'}
+              title={isPhone ? 'Close game list' : 'Collapse game list'}
+              className={[
+                'p-1 rounded text-sm transition-all duration-150 cursor-pointer',
+                'phone:flex phone:items-center phone:justify-center phone:w-10 phone:h-10',
+                fens.length === 0 ? 'phone:hidden' : '',
+              ].join(' ')}
               style={{ color: 'var(--text-secondary)' }}
               onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-primary)'; e.currentTarget.style.backgroundColor = 'var(--bg-tertiary)'; }}
               onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-secondary)'; e.currentTarget.style.backgroundColor = 'transparent'; }}
             >
-              ◀
+              {isPhone ? <XIcon className="w-5 h-5" /> : '◀'}
             </button>
           </div>
           {engineError && (
@@ -1432,7 +1463,11 @@ export default function Analyzer() {
           <GameList
             games={games}
             selectedGame={selectedGame}
-            onSelectGame={handleSelectGame}
+            onSelectGame={(game) => {
+              void handleSelectGame(game);
+              setPhoneListOpen(false);
+              if (isPhone) window.scrollTo(0, 0);
+            }}
           />
         </aside>
       ) : (
@@ -1459,15 +1494,15 @@ export default function Analyzer() {
       {/* ── Center: board ───────────────────────────────────────────────── */}
       <main
         aria-label="Chess board and controls"
-        className="wood-grain flex flex-col items-center justify-start gap-2 p-4 overflow-y-auto flex-1 min-w-0"
+        className="wood-grain flex flex-col items-center justify-start gap-2 p-4 overflow-y-auto flex-1 min-w-0 phone:contents"
         style={{ backgroundColor: 'var(--bg-primary)' }}
       >
         {/* Everything in the center is constrained to a max-width so the board
             never overflows the available height */}
-        <div className="flex flex-col w-full mx-auto" style={{ maxWidth: boardAreaMaxWidth }}>
+        <div className="flex flex-col w-full mx-auto phone:contents" style={{ maxWidth: boardAreaMaxWidth }}>
 
-          {/* Sound + Theme + Piece pickers — top-right of the board area */}
-          <div className="flex justify-end mb-1 gap-1">
+          {/* Sound + Theme + Piece pickers — top-right of the board area (bottom of the page on phones) */}
+          <div className="flex justify-end mb-1 gap-1 phone:order-3 phone:justify-center phone:mt-2 phone:[&_button]:min-h-10">
             <SoundToggle />
 
             {/* Piece set picker */}
@@ -1485,7 +1520,7 @@ export default function Analyzer() {
 
               {piecePickerOpen && (
                 <div
-                  className="absolute right-0 top-full mt-1 z-50 rounded-lg shadow-2xl p-3"
+                  className="absolute right-0 top-full mt-1 phone:top-auto phone:bottom-full phone:mt-0 phone:mb-1 z-50 rounded-lg shadow-2xl p-3"
                   style={{
                     backgroundColor: 'var(--bg-tertiary)',
                     border: '1px solid rgba(255,255,255,0.08)',
@@ -1539,7 +1574,7 @@ export default function Analyzer() {
 
               {themePickerOpen && (
                 <div
-                  className="absolute right-0 top-full mt-1 z-50 rounded-lg shadow-2xl p-3 w-56"
+                  className="absolute right-0 top-full mt-1 phone:top-auto phone:bottom-full phone:mt-0 phone:mb-1 z-50 rounded-lg shadow-2xl p-3 w-56"
                   style={{
                     backgroundColor: 'var(--bg-tertiary)',
                     border: '1px solid rgba(255,255,255,0.08)',
@@ -1591,9 +1626,9 @@ export default function Analyzer() {
           {selectedGame && renderPlayerBar(flipped ? 'w' : 'b')}
 
           {/* Eval bar (vertical, 20px) + Board side by side */}
-          <div className="flex items-stretch gap-1.5">
+          <div className="flex items-stretch gap-1.5 phone:gap-1 phone:pr-1 phone:w-full phone:mx-auto phone:max-w-[calc(100svh-var(--nav-h)-var(--bottom-bar-h))]">
             <EvalBar score={currentEval?.score} flipped={flipped} />
-            <div className="flex-1">
+            <div className="flex-1 min-w-0">
               <ChessBoard
                 fen={boardFen}
                 bestMoveArrow={retry ? null : bestMoveArrow}
@@ -1626,11 +1661,21 @@ export default function Analyzer() {
           <div
             role="group"
             aria-label="Move navigation"
-            className="flex items-center justify-center gap-1 mt-1"
+            className="flex items-center justify-center gap-1 mt-1 phone-bottom-bar"
           >
+            {/* Phones: back to the game list */}
+            <button
+              onClick={() => setPhoneListOpen(true)}
+              aria-label="Open game list"
+              className="hidden phone:flex items-center justify-center"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <List className="w-5 h-5" />
+            </button>
+
             {/* Eval score — left of nav buttons */}
             <span
-              className="text-xs tabular-nums font-mono mr-2"
+              className="text-xs tabular-nums font-mono mr-2 phone:hidden"
               style={{ color: 'var(--text-secondary)', minWidth: 48, textAlign: 'right' }}
               aria-live="polite"
             >
@@ -1658,7 +1703,7 @@ export default function Analyzer() {
             {/* Move counter */}
             {plies.length > 0 && (
               <span
-                className="text-xs ml-2 tabular-nums"
+                className="text-xs ml-2 phone:ml-0 tabular-nums phone:order-last"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-live="polite"
               >
@@ -1680,18 +1725,20 @@ export default function Analyzer() {
 
           {/* Evaluation graph */}
           {plies.length > 0 && (
-            <EvalGraph
-              evals={evals}
-              analysis={analysis}
-              plies={plies}
-              currentPly={currentPly}
-              onJump={goTo}
-            />
+            <div className="phone:order-2 phone:px-3 phone:pb-2">
+              <EvalGraph
+                evals={evals}
+                analysis={analysis}
+                plies={plies}
+                currentPly={currentPly}
+                onJump={(ply) => { goTo(ply); showBoard(); }}
+              />
+            </div>
           )}
 
           {/* Analysis progress bar */}
           {isAnalyzing && (
-            <div role="status" aria-live="polite" className="mt-2">
+            <div role="status" aria-live="polite" className="mt-2 phone:mt-0 phone:px-3 phone:py-2">
               <div className="flex justify-between text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
                 <span>Reviewing game… {analysisDone}/{analysisTotal} positions</span>
                 <span className="tabular-nums">Depth {REVIEW_DEPTH}</span>
@@ -1723,19 +1770,18 @@ export default function Analyzer() {
       {plies.length > 0 && (
         <aside
           aria-label="Move analysis panel"
-          className="wood-grain shrink-0 flex flex-col overflow-hidden"
+          className="wood-grain shrink-0 flex flex-col overflow-hidden w-[340px] phone:contents"
           style={{
-            width: RIGHT_WIDTH,
             backgroundColor: 'var(--bg-secondary)',
             borderLeft: '1px solid rgba(255,255,255,0.05)',
           }}
         >
-          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden phone:contents">
 
             {/* Panel header: Report / Analysis tabs (chess.com review flow) */}
             <div
-              className="shrink-0 flex items-center justify-between px-2"
-              style={{ height: 42, borderBottom: '1px solid rgba(255,255,255,0.06)' }}
+              className="shrink-0 flex items-center justify-between px-2 h-[42px] phone:h-12 phone:order-1 phone:bg-bg-secondary"
+              style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}
             >
               <div role="tablist" aria-label="Game review view" className="flex items-center gap-1">
                 <span className="flex items-center gap-1.5 pl-1 pr-2">
@@ -1748,7 +1794,7 @@ export default function Analyzer() {
                     role="tab"
                     aria-selected={showReport === (t === 'report')}
                     onClick={() => setPanelTab(t)}
-                    className="px-2 py-1 rounded text-xs font-semibold transition-colors cursor-pointer"
+                    className="px-2 py-1 phone:px-4 phone:min-h-10 rounded text-xs font-semibold transition-colors cursor-pointer"
                     style={{
                       backgroundColor: showReport === (t === 'report') ? 'rgba(82,176,68,0.16)' : 'transparent',
                       color: showReport === (t === 'report') ? 'var(--brand-green)' : 'var(--text-secondary)',
@@ -1767,19 +1813,19 @@ export default function Analyzer() {
             </div>
 
             {showReport && summary && selectedGame && (
-              <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
+              <div className="flex flex-col flex-1 min-h-0 overflow-y-auto phone:order-2 phone:flex-none phone:overflow-visible phone:[&_li>button]:min-h-10">
                 <ReviewSummary
                   summary={summary}
                   termination={termination}
                   white={{ name: selectedGame.white, rating: selectedGame.whiteRating }}
                   black={{ name: selectedGame.black, rating: selectedGame.blackRating }}
                   username={username}
-                  onFind={(c) => { findNext(c); setPanelTab('analysis'); }}
+                  onFind={(c) => { findNext(c); setPanelTab('analysis'); showBoard(); }}
                 />
                 <div className="p-3">
                   <button
                     className="btn-primary w-full text-sm"
-                    onClick={() => { setCurrentPly(currentPly === 0 ? 1 : currentPly); setPanelTab('analysis'); }}
+                    onClick={() => { setCurrentPly(currentPly === 0 ? 1 : currentPly); setPanelTab('analysis'); showBoard(); }}
                   >
                     Start Review
                   </button>
@@ -1803,7 +1849,7 @@ export default function Analyzer() {
             {/* Coach bubble for the current move */}
             {!retry && currentAnalysis && currentPly > 0 && (
               <CoachBubble
-                onRetry={() => startRetry(currentPly - 1)}
+                onRetry={() => { startRetry(currentPly - 1); showBoard(); }}
                 ply={plies[currentPly - 1]}
                 analysis={currentAnalysis}
                 evalAfter={currentEval?.score}
@@ -1815,12 +1861,12 @@ export default function Analyzer() {
               />
             )}
 
-            <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+            <div className="flex flex-col flex-1 min-h-0 overflow-hidden phone:order-2 phone:flex-none">
               <MoveTable
                 plies={plies}
                 analysis={analysis}
                 currentPly={currentPly}
-                onJump={goTo}
+                onJump={(ply) => { goTo(ply); showBoard(); }}
                 openingName={opening}
                 explanations={explanations}
                 loadingExplainPly={loadingExplainPly}
