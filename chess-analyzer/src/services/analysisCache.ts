@@ -21,6 +21,29 @@ export interface MoveHighlight {
   fenAfter: string;
 }
 
+/** A mistake, blunder or miss, with what the Puzzles page needs to replay it. */
+export interface MistakeMove {
+  ply: number;          // index into the game's plies
+  color: 'w' | 'b';
+  moveNumber: number;
+  kind: 'blunder' | 'mistake' | 'miss';
+  /** Position before the move, and the opponent's move that led to it. */
+  fen: string;
+  lastMove: [string, string] | null;
+  playedSan: string;
+  playedUci: string;
+  bestSan: string;
+  bestUci: string;
+  /** Best line in SAN, starting with the best move. */
+  bestLine: string[];
+  /** Engine's second choice, when the analysis has one. */
+  secondUci: string | null;
+  /** Mover's win % (0–100) with the best move, the second choice, and the move played. */
+  winBest: number;
+  winSecond: number | null;
+  winPlayed: number;
+}
+
 export interface CachedAnalysis {
   gameId: string;
   formatVersion: number;
@@ -30,6 +53,8 @@ export interface CachedAnalysis {
   /** Brilliant + great moves for both sides, computed with `classifierVersion`. */
   highlights: MoveHighlight[];
   classifierVersion: number;
+  /** Errors by both sides. Missing or outdated until the Puzzles page needs them (see puzzles.ts). */
+  mistakes?: { classifierVersion: number; moves: MistakeMove[] };
 }
 
 const DB_NAME = 'checked-out-analysis';
