@@ -1,10 +1,10 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Chess } from 'chess.js';
 import HeatmapGrid from '../components/HeatmapGrid';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import useDebounce from '../hooks/useDebounce';
-import type { HeatmapData, Square } from '../types/chess';
+import { readMoveSquares, type MoveSquares } from '../utils/fastPgn';
+import type { HeatmapData, ParsedGame, Square } from '../types/chess';
 
 // ── Filter types ──────────────────────────────────────────────────────────────
 
@@ -40,7 +40,7 @@ function PillGroup<T extends string>({
     <div
       role="group"
       aria-label={groupLabel}
-      className="flex rounded-lg overflow-hidden"
+      className="flex rounded-lg overflow-hidden phone:flex-wrap phone:w-full"
       style={{
         border: '1px solid rgba(255,255,255,0.07)',
         backgroundColor: 'rgba(255,255,255,0.02)',
@@ -56,7 +56,7 @@ function PillGroup<T extends string>({
             onClick={() => onChange(opt.value)}
             aria-pressed={active}
             aria-label={`${groupLabel}: ${opt.label}`}
-            className="px-3 py-1.5 text-xs font-semibold transition-all duration-150 cursor-pointer rounded-md"
+            className="px-3 py-1.5 phone:flex-auto phone:min-h-10 text-xs font-semibold transition-all duration-150 cursor-pointer rounded-md"
             style={{
               backgroundColor: active
                 ? 'var(--brand-green)'
@@ -114,6 +114,42 @@ const RESULT_OPTIONS: { value: ResultFilter; label: string }[] = [
   { value: 'losses', label: 'Losses' },
 ];
 
+// ── Collecting the moves ──────────────────────────────────────────────────────
+
+// Kept for as long as the game is loaded, so coming back to the page is instant
+const squaresOf = new WeakMap<ParsedGame, MoveSquares[] | null>();
+
+/** Every move of the loaded games, read in short slices so the page stays responsive. Null until done. */
+function useMoveEvents(games: ParsedGame[], username: string): MoveEvent[] | null {
+  const [result, setResult] = useState<{ games: ParsedGame[]; events: MoveEvent[] } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const user = username.toLowerCase();
+    void (async () => {
+      const events: MoveEvent[] = [];
+      let sliceStart = performance.now();
+      for (const game of games) {
+        if (!squaresOf.has(game)) squaresOf.set(game, readMoveSquares(game.pgn));
+        const userSide = game.white.toLowerCase() === user ? 'white' : 'black';
+        const userResult = game.result === 'draw' ? 'draw' : game.result === userSide ? 'win' : 'loss';
+        for (const m of squaresOf.get(game) ?? []) {
+          events.push({ from: m.from as Square, to: m.to as Square, piece: m.piece, color: m.color, userResult });
+        }
+        if (performance.now() - sliceStart > 30) {
+          await new Promise((r) => setTimeout(r));
+          if (!alive) return;
+          sliceStart = performance.now();
+        }
+      }
+      if (alive) setResult({ games, events });
+    })();
+    return () => { alive = false; };
+  }, [games, username]);
+
+  return result?.games === games ? result.events : null;
+}
+
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function Heatmap() {
@@ -129,36 +165,10 @@ export default function Heatmap() {
     150,
   );
 
-  const allMoveEvents = useMemo<MoveEvent[]>(() => {
-    const events: MoveEvent[] = [];
-    for (const game of games) {
-      const chess = new Chess();
-      try { chess.loadPgn(game.pgn); } catch { continue; }
-
-      const userPlayingWhite = game.white.toLowerCase() === username.toLowerCase();
-      let userResult: 'win' | 'loss' | 'draw';
-      if (game.result === 'draw') {
-        userResult = 'draw';
-      } else if ((game.result === 'white') === userPlayingWhite) {
-        userResult = 'win';
-      } else {
-        userResult = 'loss';
-      }
-
-      for (const move of chess.history({ verbose: true })) {
-        events.push({
-          from: move.from as Square,
-          to:   move.to   as Square,
-          piece: move.piece as MoveEvent['piece'],
-          color: move.color,
-          userResult,
-        });
-      }
-    }
-    return events;
-  }, [games, username]);
+  const allMoveEvents = useMoveEvents(games, username);
 
   const filtered = useMemo(() => {
+    if (!allMoveEvents) return [];
     const { pieceFilter: pf, colorFilter: cf, resultFilter: rf } = debouncedFilters;
     return allMoveEvents.filter((ev) => {
       if (pf !== 'all'   && ev.piece !== pf)            return false;
@@ -182,7 +192,7 @@ export default function Heatmap() {
 
   return (
     <div
-      className="wood-grain flex flex-col items-center gap-7 px-6 py-10 min-h-[calc(100vh-60px)]"
+      className="wood-grain flex flex-col items-center gap-7 px-6 py-10 phone:gap-5 phone:px-4 phone:pt-5 phone:pb-[calc(24px+env(safe-area-inset-bottom))] min-h-[calc(100dvh-var(--nav-h))]"
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
       {/* Header */}
@@ -234,7 +244,7 @@ export default function Heatmap() {
         <>
           {/* Filter bar */}
           <div
-            className="flex flex-wrap gap-4 justify-center p-4 rounded-2xl"
+            className="flex flex-wrap gap-4 justify-center p-4 phone:p-3 phone:w-full rounded-2xl"
             style={{
               background: 'rgba(255,255,255,0.02)',
               border: '1px solid rgba(255,255,255,0.06)',
@@ -246,7 +256,7 @@ export default function Heatmap() {
               { label: 'Square type', el: <PillGroup options={MOVETYPE_OPTIONS} value={moveType}     onChange={setMoveType}     groupLabel="Square type" /> },
               { label: 'Result',      el: <PillGroup options={RESULT_OPTIONS}   value={resultFilter} onChange={setResultFilter} groupLabel="Result" /> },
             ].map(({ label, el }) => (
-              <div key={label} className="flex flex-col items-start gap-1.5">
+              <div key={label} className="flex flex-col items-start gap-1.5 phone:w-full">
                 <span
                   className="text-xs font-semibold uppercase tracking-widest px-1"
                   style={{ color: 'var(--text-secondary)', letterSpacing: '0.08em', opacity: 0.7 }}
@@ -260,10 +270,14 @@ export default function Heatmap() {
 
           {/* Move count */}
           <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)', opacity: 0.55 }}>
-            <span style={{ color: 'var(--gold)', opacity: 0.9, fontWeight: 600 }}>
-              {totalMoves.toLocaleString()}
-            </span>
-            {' '}move{totalMoves !== 1 ? 's' : ''} matching current filters
+            {allMoveEvents ? (
+              <>
+                <span style={{ color: 'var(--gold)', opacity: 0.9, fontWeight: 600 }}>
+                  {totalMoves.toLocaleString()}
+                </span>
+                {' '}move{totalMoves !== 1 ? 's' : ''} matching current filters
+              </>
+            ) : 'Counting moves…'}
           </p>
 
           <HeatmapGrid data={heatmapData} />

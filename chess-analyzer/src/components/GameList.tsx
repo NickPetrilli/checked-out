@@ -159,7 +159,7 @@ export default function GameList({ games, selectedGame, onSelectGame }: GameList
           value={query}
           onChange={(e) => { setQuery(e.target.value); handleFilterChange(); }}
           placeholder="Search opponent or opening"
-          className="w-full text-xs rounded pl-7 pr-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-[var(--brand-green)]"
+          className="w-full text-xs rounded pl-7 pr-2 py-1.5 phone:min-h-10 focus:outline-none focus:ring-1 focus:ring-[var(--brand-green)]"
           style={{
             backgroundColor: 'var(--bg-tertiary)',
             border: '1px solid rgba(255,255,255,0.08)',
@@ -180,7 +180,7 @@ export default function GameList({ games, selectedGame, onSelectGame }: GameList
                 aria-checked={active}
                 onClick={() => { setTimeFilter(t); handleFilterChange(); }}
                 title={t === 'all' ? 'All time controls' : TIME_CLASS_LABEL[t]}
-                className="flex items-center justify-center gap-1 rounded px-2 py-1 text-xs font-semibold transition-colors flex-1"
+                className="flex items-center justify-center gap-1 rounded px-2 py-1 phone:min-h-10 text-xs font-semibold transition-colors flex-1"
                 style={{
                   backgroundColor: active ? 'rgba(82,176,68,0.16)' : 'var(--bg-tertiary)',
                   border: `1px solid ${active ? 'rgba(82,176,68,0.35)' : 'rgba(255,255,255,0.06)'}`,
@@ -228,7 +228,7 @@ export default function GameList({ games, selectedGame, onSelectGame }: GameList
           ]}
           onChange={(v) => { setGameTypeFilter(v as GameTypeFilter); handleFilterChange(); }}
         />
-        <span className="ml-auto text-xs self-center tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+        <span className="ml-auto text-xs self-center tabular-nums phone:w-full" style={{ color: 'var(--text-secondary)' }}>
           {filtered.length.toLocaleString()} game{filtered.length !== 1 ? 's' : ''}
         </span>
       </div>
@@ -240,7 +240,7 @@ export default function GameList({ games, selectedGame, onSelectGame }: GameList
         </p>
       ) : (
         <ul
-          className="overflow-y-auto flex-1 min-h-0 rounded-lg"
+          className="overflow-y-auto overscroll-contain flex-1 min-h-0 rounded-lg"
           style={{ border: '1px solid rgba(255,255,255,0.07)' }}
           role="listbox"
           aria-label="Games"
@@ -360,7 +360,7 @@ function FilterSelect({ label, value, options, onChange }: FilterSelectProps) {
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="text-xs rounded px-1.5 py-1 focus:outline-none"
+      className="text-xs rounded px-1.5 py-1 phone:min-h-10 phone:flex-1 phone:min-w-0 focus:outline-none"
       style={{
         backgroundColor: 'var(--bg-tertiary)',
         border: '1px solid rgba(255,255,255,0.08)',

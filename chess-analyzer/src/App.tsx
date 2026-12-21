@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { Menu, X } from 'lucide-react';
 import useChessGames from './hooks/useChessGames';
 import { ChessGamesContext, useChessGamesContext } from './context/ChessGamesContext';
 import Home from './pages/Home';
@@ -14,23 +16,26 @@ import Insights from './pages/Insights';
 function NavBar() {
   const { username, games, clearGames } = useChessGamesContext();
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
 
   function handleReset() {
+    setMenuOpen(false);
     clearGames();
     navigate('/');
   }
 
   const linkBase =
-    'px-3 py-1.5 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer relative';
+    'px-3 py-1.5 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer relative ' +
+    'phone:flex phone:items-center phone:min-h-11 phone:px-4 phone:text-base';
   const active   = `${linkBase} text-white`;
   const inactive = `${linkBase} text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.05]`;
 
   return (
     <nav
       aria-label="Main navigation"
-      className="wood-grain flex items-center gap-2 px-4 py-3 flex-wrap"
+      className="wood-grain flex items-center gap-2 px-4 py-3 flex-wrap phone:flex-nowrap phone:pb-0 phone:pt-[env(safe-area-inset-top)] phone:pr-2"
       style={{
-        minHeight: 60,
+        minHeight: 'var(--nav-h)',
         backgroundColor: 'rgba(38, 20, 8, 0.92)',
         backdropFilter: 'blur(24px)',
         WebkitBackdropFilter: 'blur(24px)',
@@ -42,7 +47,7 @@ function NavBar() {
       }}
     >
       {/* Logo */}
-      <div className="flex items-center gap-2 mr-auto cursor-default select-none">
+      <div className="flex items-center gap-2 mr-auto cursor-default select-none shrink-0">
         <div
           className="flex items-center justify-center w-8 h-8 rounded-xl"
           style={{
@@ -67,7 +72,7 @@ function NavBar() {
       {/* Loaded-user chip */}
       {username && (
         <div
-          className="flex items-center gap-2 rounded-full px-3 py-1 text-sm"
+          className="flex items-center gap-2 rounded-full px-3 py-1 text-sm min-w-0 phone:py-0 phone:pr-0"
           style={{
             backgroundColor: 'rgba(82, 176, 68, 0.1)',
             border: '1px solid rgba(82, 176, 68, 0.22)',
@@ -78,15 +83,15 @@ function NavBar() {
             style={{ backgroundColor: 'var(--brand-green)', boxShadow: '0 0 6px var(--brand-green-glow)' }}
             aria-hidden="true"
           />
-          <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{username}</span>
-          <span style={{ color: 'var(--text-secondary)', opacity: 0.5 }}>·</span>
-          <span className="tabular-nums" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+          <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>{username}</span>
+          <span className="phone:hidden" style={{ color: 'var(--text-secondary)', opacity: 0.5 }}>·</span>
+          <span className="tabular-nums phone:hidden" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
             {games.length} game{games.length !== 1 ? 's' : ''}
           </span>
           <button
             onClick={handleReset}
             aria-label="Reset — clear loaded games and return to Home"
-            className="ml-0.5 w-4 h-4 flex items-center justify-center rounded-full transition-all duration-150 cursor-pointer"
+            className="ml-0.5 w-4 h-4 phone:w-10 phone:h-10 phone:-ml-2 shrink-0 flex items-center justify-center rounded-full transition-all duration-150 cursor-pointer"
             style={{ color: 'var(--text-secondary)', fontSize: 11 }}
             onMouseEnter={e => {
               e.currentTarget.style.color = '#f87171';
@@ -102,8 +107,36 @@ function NavBar() {
         </div>
       )}
 
-      {/* Nav links */}
-      <div className="flex items-center gap-0.5">
+      {/* Phone menu button */}
+      <button
+        onClick={() => setMenuOpen((o) => !o)}
+        aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+        aria-expanded={menuOpen}
+        aria-controls="nav-links"
+        className="hidden phone:flex items-center justify-center w-11 h-11 shrink-0 rounded-lg cursor-pointer"
+        style={{ color: 'var(--text-primary)' }}
+      >
+        {menuOpen ? <X size={22} /> : <Menu size={22} />}
+      </button>
+      {menuOpen && (
+        <div
+          aria-hidden="true"
+          className="hidden phone:block absolute inset-x-0 top-full h-dvh"
+          onClick={() => setMenuOpen(false)}
+        />
+      )}
+
+      {/* Nav links — a row on desktop, a drop-down menu on phones */}
+      <div
+        id="nav-links"
+        onClick={() => setMenuOpen(false)}
+        className={[
+          'flex items-center gap-0.5',
+          'phone:absolute phone:inset-x-0 phone:top-full phone:flex-col phone:items-stretch phone:gap-1 phone:p-2',
+          'phone:max-h-[calc(100dvh-var(--nav-h))] phone:overflow-y-auto phone:bg-bg-secondary phone:shadow-2xl',
+          menuOpen ? '' : 'phone:hidden',
+        ].join(' ')}
+      >
         <NavLink
           to="/"
           end
@@ -195,8 +228,12 @@ function NavBar() {
 
 function AnimatedRoutes() {
   const location = useLocation();
+
+  // Pages scroll with the document, so start each one at the top
+  useEffect(() => { window.scrollTo(0, 0); }, [location.pathname]);
+
   return (
-    <div key={location.pathname} className="page-transition flex flex-col flex-1 min-h-0">
+    <div key={location.pathname} className="page-transition flex flex-col flex-1 min-h-0 phone:px-[env(safe-area-inset-left)]">
       <Routes>
         <Route path="/"           element={<Home />} />
         <Route path="/analyzer"   element={<Analyzer />} />
@@ -218,7 +255,7 @@ export default function App() {
     <BrowserRouter>
       <ChessGamesContext.Provider value={chessGames}>
         <div
-          className="min-h-screen flex flex-col"
+          className="min-h-dvh flex flex-col"
           style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)' }}
         >
           <NavBar />

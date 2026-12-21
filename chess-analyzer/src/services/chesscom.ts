@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { ChessComGame, ChessComProfile, ChessComStats } from '../types/chess';
+import { isSettled, readMonth, writeMonth } from './gameStore';
 
 const BASE_URL = 'https://api.chess.com/pub';
 
@@ -77,23 +78,54 @@ export interface RecentGamesResult {
   games: ChessComGame[];
   /** Months Chess.com failed to return (e.g. "December 2026"). */
   failedMonths: string[];
+  /** Archive URLs of the months that loaded. */
+  archives: string[];
+}
+
+/** Chess.com may block apps that send many requests at once. */
+const MAX_PARALLEL = 4;
+
+/** One month, from this browser when it's already saved and can't have changed. */
+async function loadMonth(url: string): Promise<ChessComGame[]> {
+  const saved = await readMonth(url);
+  if (saved && isSettled(saved)) return saved.games;
+  try {
+    const games = await getGamesForMonth(url);
+    void writeMonth(url, games);
+    return games;
+  } catch (err) {
+    if (saved) return saved.games; // slightly old beats missing
+    throw err;
+  }
 }
 
 export async function getRecentGames(username: string, months: number): Promise<RecentGamesResult> {
   const archives = await getGameArchives(username);
   const recent = archives.slice(-months);
-  const results = await Promise.allSettled(recent.map(getGamesForMonth));
-  const failedMonths: string[] = [];
-  const games: ChessComGame[] = [];
-  results.forEach((r, i) => {
-    if (r.status === 'fulfilled') games.push(...r.value);
-    else {
-      console.error(`Failed to fetch games from "${recent[i]}":`, r.reason);
-      failedMonths.push(archiveLabel(recent[i]));
+  const results: (ChessComGame[] | null)[] = new Array(recent.length).fill(null);
+  let next = 0;
+  await Promise.all(Array.from({ length: MAX_PARALLEL }, async () => {
+    while (next < recent.length) {
+      const i = next++;
+      try {
+        results[i] = await loadMonth(recent[i]);
+      } catch (err) {
+        console.error(`Failed to fetch games from "${recent[i]}":`, err);
+      }
     }
-  });
+  }));
+
+  const failedMonths = recent.filter((_, i) => !results[i]).map(archiveLabel);
+  const games = results.flatMap((r) => r ?? []);
   if (games.length === 0 && failedMonths.length > 0) {
     throw new Error(`Chess.com couldn't return games for ${failedMonths.join(', ')}. Try again in a moment.`);
   }
-  return { games: games.reverse(), failedMonths };
+  return { games: games.reverse(), failedMonths, archives: recent.filter((_, i) => results[i]) };
+}
+
+/** The last session's games from this browser alone, or null if any month is missing. */
+export async function getSavedGames(archives: string[]): Promise<ChessComGame[] | null> {
+  const months = await Promise.all(archives.map(readMonth));
+  if (months.length === 0 || months.some((m) => !m)) return null;
+  return months.flatMap((m) => m!.games).reverse();
 }
