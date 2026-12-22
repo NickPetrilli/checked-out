@@ -62,6 +62,8 @@ export default function ChallengePlayer({ challenge, side, isLast, onResult, onN
   const [other,    setOther]    = useState<Position | null>(null);
   const [missed,   setMissed]   = useState<string | null>(null);
   const [helped,   setHelped]   = useState(false);
+  /** The coach played the last move for the learner. */
+  const [told,     setTold]     = useState(false);
   const [hinted,   setHinted]   = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [theme]    = useState(loadSavedTheme);
@@ -91,8 +93,9 @@ export default function ChallengePlayer({ challenge, side, isLast, onResult, onN
     if (challenge.isRecap) playSound('correct');
   };
 
-  /** Plays the next move of the solution for the learner. */
-  const advance = (withHelp: boolean) => {
+  /** Plays the next move of the solution: found by the learner, or shown by the coach. */
+  const advance = (withHelp: boolean, shownByCoach = false) => {
+    setTold(shownByCoach);
     playMoveSound(target.san);
     setSelected(null);
     setHinted(false);
@@ -185,10 +188,12 @@ export default function ChallengePlayer({ challenge, side, isLast, onResult, onN
 
   let coach: ReactNode;
   if (phase === 'done') {
+    const last  = solution[solution.length - 1];
+    const title = other ? `${other.san} is good too!` : told ? `The move is ${last}` : `${last} is correct!`;
     coach = (
       <CoachSays
         accent="var(--move-best)"
-        title={<><Check size={17} strokeWidth={3} aria-hidden="true" /> {other ? `${other.san} is good too!` : `${solution[solution.length - 1]} is correct!`}</>}
+        title={<><Check size={17} strokeWidth={3} aria-hidden="true" /> {title}</>}
       >
         {other && <p>The move this lesson follows is <strong>{solution[0]}</strong>.</p>}
         <p>{challenge.why}</p>
@@ -205,7 +210,7 @@ export default function ChallengePlayer({ challenge, side, isLast, onResult, onN
     );
   } else {
     coach = (
-      <CoachSays title={step > 0 ? 'Good! Keep going.' : undefined}>
+      <CoachSays title={step === 0 ? undefined : told ? `The move was ${line[step - (phase === 'replying' ? 1 : 2)].san}. Your turn again.` : 'Good! Keep going.'}>
         <p>{challenge.prompt}</p>
         {hinted && <p style={{ color: 'var(--gold)', fontWeight: 600 }}>{hintText()}</p>}
       </CoachSays>
@@ -252,7 +257,7 @@ export default function ChallengePlayer({ challenge, side, isLast, onResult, onN
               <button className="btn-secondary" style={buttonStyle} onClick={showHint} disabled={!canMove || hinted}>
                 <Lightbulb size={16} className="mr-1" aria-hidden="true" /> Hint
               </button>
-              <button className="btn-secondary" style={buttonStyle} onClick={() => advance(true)} disabled={!canMove}>
+              <button className="btn-secondary" style={buttonStyle} onClick={() => advance(true, true)} disabled={!canMove}>
                 Show move
               </button>
             </div>

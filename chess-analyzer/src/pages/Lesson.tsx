@@ -138,7 +138,7 @@ function LessonView({ lesson }: { lesson: LessonSource }) {
           <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
             {index !== null
               ? `Challenge ${index + 1} of ${total}`
-              : `You play ${lesson.side === 'white' ? 'White' : 'Black'} · ${lesson.level} · ${total} challenges`}
+              : `${lesson.side === 'white' ? 'White' : 'Black'} · ${lesson.level} · ${total} challenges`}
           </p>
         </div>
         <SoundToggle />
