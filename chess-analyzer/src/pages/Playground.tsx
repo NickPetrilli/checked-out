@@ -1262,7 +1262,7 @@ export default function Playground() {
         </div>
 
         {/* ── Opening name ─────────────────────────────────────────────── */}
-        {openingName && <OpeningBar name={openingName} />}
+        {openingName && <OpeningBar name={openingName} newTab />}
 
         {/* ── Move history ─────────────────────────────────────────────── */}
         {history.length === 0 ? null : (

@@ -1053,6 +1053,18 @@ export default function Analyzer() {
     void handleSelectGame(game, Number.isFinite(plyParam) ? plyParam + 1 : undefined);
   }, [searchParams, games, handleSelectGame, setSearchParams]);
 
+  /** Before leaving for a lesson: makes the browser's Back button return to this game and move. */
+  const rememberGame = () => {
+    if (!selectedGame) return;
+    if (selectedGame.id.startsWith('playground-')) {
+      sessionStorage.setItem('playground-review-pgn', selectedGame.pgn);
+      return;
+    }
+    const link = new URLSearchParams({ game: selectedGame.id });
+    if (panelTab === 'analysis') link.set('ply', String(currentPly - 1));
+    window.history.replaceState(window.history.state, '', `/analyzer?${link}`);
+  };
+
   // ── Playground game auto-load ────────────────────────────────────────────────
 
   const didLoadPlaygroundRef = useRef(false);
@@ -1795,7 +1807,7 @@ export default function Analyzer() {
               )}
             </div>
 
-            {opening && <OpeningBar name={opening} className="phone:order-1 phone:bg-bg-secondary" />}
+            {opening && <OpeningBar name={opening} onOpen={rememberGame} className="phone:order-1 phone:bg-bg-secondary" />}
 
             {showReport && summary && selectedGame && (
               <div className="flex flex-col flex-1 min-h-0 overflow-y-auto phone:order-2 phone:flex-none phone:overflow-visible phone:[&_li>button]:min-h-10">
