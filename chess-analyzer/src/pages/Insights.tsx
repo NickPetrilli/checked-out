@@ -8,6 +8,7 @@ import LineChart, { type LinePoint } from '../components/insights/LineChart';
 import OpeningsCard from '../components/insights/OpeningsCard';
 import RecordBar from '../components/insights/RecordBar';
 import RecordRow from '../components/insights/RecordRow';
+import { lessonForOpening } from '../lessons';
 import { TIME_CLASS_LABEL } from '../utils/timeControl';
 import {
   accuracyStats, buildFacts, endingStats, filterFacts, gamesInOpening, openingStats, overallRecord,
@@ -549,7 +550,7 @@ export default function Insights() {
       )}
 
       {listed && (
-        <GamesDialog key={`${listed.title} ${listed.subtitle}`} title={listed.title} subtitle={listed.subtitle} games={listed.list} onClose={closeGames} />
+        <GamesDialog key={`${listed.title} ${listed.subtitle}`} title={listed.title} subtitle={listed.subtitle} games={listed.list} lesson={lessonForOpening(listed.title)} onClose={closeGames} />
       )}
     </main>
   );

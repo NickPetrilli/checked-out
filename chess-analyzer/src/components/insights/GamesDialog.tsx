@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { Equal, Minus, Plus, X } from 'lucide-react';
 import type { GameFact, Outcome } from '../../utils/insights';
 import { formatTimeControl } from '../../utils/timeControl';
+import type { LessonSource } from '../../lessons';
+import LessonLink from '../lessons/LessonLink';
 import TimeClassIcon from '../TimeClassIcon';
 
 const PAGE = 50;
@@ -17,11 +19,12 @@ interface GamesDialogProps {
   title: string;
   subtitle: string;
   games: GameFact[];
+  lesson: LessonSource | null;
   onClose: () => void;
 }
 
 /** The games behind an opening row; each one opens in Game Review. */
-export default function GamesDialog({ title, subtitle, games, onClose }: GamesDialogProps) {
+export default function GamesDialog({ title, subtitle, games, lesson, onClose }: GamesDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const [shown, setShown] = useState(PAGE);
 
@@ -62,6 +65,12 @@ export default function GamesDialog({ title, subtitle, games, onClose }: GamesDi
             <X size={18} />
           </button>
         </div>
+
+        {lesson && (
+          <div className="px-2 py-1 shrink-0" style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+            <LessonLink lesson={lesson} />
+          </div>
+        )}
 
         <ul className="overflow-y-auto flex-1 min-h-0">
           {games.slice(0, shown).map((f) => {
