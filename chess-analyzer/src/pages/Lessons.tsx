@@ -66,7 +66,7 @@ function LessonCard({ lesson, progress, played }: { lesson: LessonSource; progre
             style={{ width: 9, height: 9, backgroundColor: lesson.side === 'white' ? '#f4f1ec' : '#1c1a18', border: '1px solid rgba(255,255,255,0.35)' }}
           />
           <span>{lesson.side === 'white' ? 'White' : 'Black'} · {lesson.level} · {done > 0 && !complete ? `${done} of ${total}` : `${total} challenges`}</span>
-          {played > 0 && <span style={{ color: 'var(--gold)' }}>· {played.toLocaleString()} of your games</span>}
+          {played > 0 && <span style={{ color: 'var(--gold)' }}>{played.toLocaleString()} of your games</span>}
         </span>
         {done > 0 && !complete && (
           <span aria-hidden="true" className="block h-1 rounded-full overflow-hidden mt-0.5" style={{ backgroundColor: 'var(--bg-surface)' }}>
@@ -113,9 +113,15 @@ export default function Lessons() {
   const playedCount = (id: string) => played.get(id)?.length ?? 0;
   const matches     = (l: LessonSource) => (side === 'all' || l.side === side) && (!search || SEARCH_TEXT.get(l.id)!.includes(search));
 
-  const groups = LESSON_GROUPS
-    .map((g) => ({ ...g, lessons: g.lessons.filter(matches) }))
-    .filter((g) => g.lessons.length > 0);
+  // Searching gives one list, with openings of that name before those that only mention it
+  const nameMatches = (l: LessonSource) => plainText(l.name).includes(search);
+  const found       = LESSONS.filter(matches);
+  const groups      = search
+    ? [{
+        title: 'Search results', note: `${found.length} ${found.length === 1 ? 'lesson' : 'lessons'}`,
+        lessons: [...found.filter(nameMatches), ...found.filter((l) => !nameMatches(l))],
+      }].filter((g) => g.lessons.length > 0)
+    : LESSON_GROUPS.map((g) => ({ ...g, lessons: g.lessons.filter(matches) })).filter((g) => g.lessons.length > 0);
 
   // Openings the user meets most; the general lesson has its own spot
   const mostPlayed = useMemo(
