@@ -5,6 +5,8 @@ import type { LessonSource } from './types';
 export interface Challenge {
   /** Position the learner has to move in. */
   fen: string;
+  /** Moves that led to this position. */
+  setup: string[];
   /** The opponent's move that led here, and the position before it, so it can be shown being played. */
   intro: { fen: string; san: string; from: string; to: string } | null;
   /** Moves to find, alternating learner and opponent, starting with the learner. */
@@ -32,7 +34,7 @@ export function expandLesson(lesson: LessonSource): Challenge[] {
       const m = chess.move(san);
       if (i === setup.length - 1) intro = { fen: before, san: m.san, from: m.from, to: m.to };
     });
-    challenges.push({ fen: chess.fen(), intro, solution, ...rest });
+    challenges.push({ fen: chess.fen(), setup, intro, solution, ...rest });
   };
 
   for (const [setup, solution, prompt, why, also] of lesson.challenges) {
