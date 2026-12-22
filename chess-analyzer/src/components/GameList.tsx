@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react';
-import { Search, Plus, Minus, Equal } from 'lucide-react';
+import { Search } from 'lucide-react';
 import type { ParsedGame, TimeClass } from '../types/chess';
 import { useChessGamesContext } from '../context/ChessGamesContext';
+import ResultSquare from './ResultSquare';
 import TimeClassIcon from './TimeClassIcon';
 import { formatTimeControl, timeClassOf, TIME_CLASS_LABEL } from '../utils/timeControl';
 
@@ -34,21 +35,6 @@ function formatDate(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number);
   if (!y || !m || !d) return iso;
   return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
-/** Chess.com archive result square: green +, red −, gray =. */
-function ResultSquare({ pr }: { pr: 'win' | 'loss' | 'draw' }) {
-  const bg = pr === 'win' ? 'var(--brand-green)' : pr === 'loss' ? 'var(--move-blunder)' : '#8b8580';
-  const Icon = pr === 'win' ? Plus : pr === 'loss' ? Minus : Equal;
-  return (
-    <span
-      className="inline-flex items-center justify-center rounded shrink-0"
-      style={{ width: 18, height: 18, backgroundColor: bg, color: '#fff' }}
-      title={pr === 'win' ? 'Won' : pr === 'loss' ? 'Lost' : 'Draw'}
-    >
-      <Icon size={13} strokeWidth={3.5} />
-    </span>
-  );
 }
 
 function PlayerLine({

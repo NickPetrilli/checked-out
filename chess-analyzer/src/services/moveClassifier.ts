@@ -266,8 +266,6 @@ export interface ParsedPgn {
   clocks: (number | null)[];
   /** Starting clock in seconds (from the TimeControl header), when known. */
   initialClock: number | null;
-  /** e.g. "Hikaru won by resignation" */
-  termination: string | null;
 }
 
 /** Parses a PGN into plies (with FENs before/after each move). */
@@ -316,7 +314,6 @@ export function parsePlies(pgn: string): ParsedPgn {
   return {
     plies, fens, opening, clocks,
     initialClock: Number.isFinite(base) ? base : null,
-    termination: headers['Termination'] ?? null,
   };
 }
 

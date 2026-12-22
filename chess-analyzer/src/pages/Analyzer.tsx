@@ -16,6 +16,8 @@ import { scrollWithin } from '../utils/scrollWithin';
 import useIsPhone from '../hooks/useIsPhone';
 import { detectOpening } from '../utils/openings';
 import { CLASS_META, CLASS_PHRASE } from '../utils/classificationMeta';
+import { GameEndCard, KingBadge, ResultBar } from '../components/GameOutcome';
+import { gameOutcome, kingSquare, type GameOutcome } from '../utils/gameOutcome';
 import OpeningBar from '../components/lessons/OpeningBar';
 import LoadingGames from '../components/LoadingGames';
 import { useChessGamesContext } from '../context/ChessGamesContext';
@@ -61,19 +63,22 @@ interface MoveTableProps {
   explanations:      Record<number, string>;
   loadingExplainPly: number | null;
   onExplain:         (plyIdx: number) => void;
+  /** Closes the list with the result, like a printed score sheet. */
+  outcome:           GameOutcome | null;
 }
 
 function MoveTable({
   plies, analysis, currentPly, onJump,
-  explanations, loadingExplainPly, onExplain,
+  explanations, loadingExplainPly, onExplain, outcome,
 }: MoveTableProps) {
   const activeRef   = useRef<HTMLButtonElement>(null);
   const listRef     = useRef<HTMLOListElement>(null);
+  const resultRef   = useRef<HTMLLIElement>(null);
   const isExplaining = loadingExplainPly !== null;
 
   useEffect(() => {
-    scrollWithin(listRef.current, activeRef.current);
-  }, [currentPly]);
+    scrollWithin(listRef.current, currentPly === plies.length ? resultRef.current ?? activeRef.current : activeRef.current);
+  }, [currentPly, plies.length]);
 
   const pairs: [Ply, number, Ply | undefined, number][] = [];
   for (let i = 0; i < plies.length; i += 2) {
@@ -224,6 +229,12 @@ function MoveTable({
             </li>
           );
         })}
+        {outcome && (
+          <li ref={resultRef} className="text-center px-3 py-2" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            {outcome.score && <strong className="tabular-nums mr-1.5" style={{ color: 'var(--text-accent)' }}>{outcome.score}</strong>}
+            {outcome.headline}
+          </li>
+        )}
       </ol>
     </div>
   );
@@ -281,8 +292,6 @@ function SummaryAvatar({ name, isUser }: { name: string; isUser: boolean }) {
 
 interface ReviewSummaryProps {
   summary:  { w: SideSummary; b: SideSummary };
-  /** e.g. "Hikaru won by resignation" */
-  termination?: string | null;
   white:    { name: string; rating: number };
   black:    { name: string; rating: number };
   username: string;
@@ -290,7 +299,7 @@ interface ReviewSummaryProps {
   onFind:   (c: MoveClass) => void;
 }
 
-function ReviewSummary({ summary, termination, white, black, username, onFind }: ReviewSummaryProps) {
+function ReviewSummary({ summary, white, black, username, onFind }: ReviewSummaryProps) {
   const isUser = (n: string) => username.toLowerCase() === n.toLowerCase();
 
   return (
@@ -299,12 +308,6 @@ function ReviewSummary({ summary, termination, white, black, username, onFind }:
       className="shrink-0"
       style={{ padding: '12px 14px 10px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}
     >
-      {termination && (
-        <p className="text-center mb-3" style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-          {termination}
-        </p>
-      )}
-
       {/* Players */}
       <div className="flex items-start justify-between" style={{ paddingLeft: 70 }}>
         <SummaryAvatar name={white.name} isUser={isUser(white.name)} />
@@ -907,7 +910,6 @@ export default function Analyzer() {
   const [opening,              setOpening]              = useState<string | null>(null);
   const [clocks,               setClocks]               = useState<(number | null)[]>([]);
   const [initialClock,         setInitialClock]         = useState<number | null>(null);
-  const [termination,          setTermination]          = useState<string | null>(null);
   // Retry mode: replay the position before a mistake and look for a better move
   const [retry,                setRetry]                = useState<{
     ply: number; fen: string; state: RetryState; triedSan: string | null; lastMove: [string, string] | null;
@@ -990,7 +992,6 @@ export default function Analyzer() {
       setOpening(parsed.opening ?? game.openingName ?? detectOpening(newPlies.map((p) => p.san)));
       setClocks(parsed.clocks);
       setInitialClock(parsed.initialClock);
-      setTermination(parsed.termination ?? game.termination ?? null);
       setRetry(null);
       setEvals(new Array(newFens.length).fill(null));
       setCurrentPly(jumpToPly ?? 0);
@@ -1310,8 +1311,21 @@ export default function Analyzer() {
   // While retrying, the board shows the retry position instead of the game
   const boardFen  = retry ? retry.fen : currentFen;
   const material  = useMemo(() => materialFromFen(boardFen), [boardFen]);
+  const outcome   = useMemo(
+    () => (selectedGame && plies.length > 0 ? gameOutcome(selectedGame, username, fens[fens.length - 1]) : null),
+    [selectedGame, username, plies.length, fens],
+  );
+  const atEnd     = !retry && plies.length > 0 && currentPly === plies.length;
+  const kingBadges = useMemo(() => {
+    if (!atEnd || !outcome || outcome.ending === 'aborted') return undefined;
+    return (['w', 'b'] as const).flatMap((color) => {
+      const square = kingSquare(currentFen, color);
+      return square ? [{ square, badge: <KingBadge outcome={outcome} color={color} /> }] : [];
+    });
+  }, [atEnd, outcome, currentFen]);
   const hasClocks = clocks.some((c) => c !== null);
   const clockFor  = (color: 'w' | 'b'): number | null => {
+    if (atEnd && outcome?.flagged === color) return 0;
     for (let i = currentPly - 1; i >= 0; i--) if (plies[i]?.color === color) return clocks[i] ?? null;
     return initialClock;
   };
@@ -1381,6 +1395,10 @@ export default function Analyzer() {
         captured={material.captured[color]}
         lead={material.lead[color]}
         clock={hasClocks ? clockFor(color) : undefined}
+        result={outcome?.score ? {
+          score: outcome.winner === null ? '½' : outcome.winner === color ? '1' : '0',
+          outcome: outcome.winner === null ? 'draw' : outcome.winner === color ? 'win' : 'loss',
+        } : undefined}
         active={hasClocks && sideToMove === color && currentPly < plies.length}
         extra={isUser ? (
           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0" style={{ backgroundColor: 'var(--brand-green)', color: '#fff' }}>
@@ -1638,6 +1656,7 @@ export default function Analyzer() {
                       : null
                     : classificationBadge
                 }
+                cornerBadges={kingBadges}
                 pieces={pieceSet.pieces}
                 onMove={retryChess ? handleRetryMove : undefined}
                 onDragBegin={retryChess ? handleRetryDragBegin : undefined}
@@ -1807,13 +1826,13 @@ export default function Analyzer() {
               )}
             </div>
 
+            {outcome && <ResultBar outcome={outcome} className="phone:order-1 phone:bg-bg-secondary" />}
             {opening && <OpeningBar name={opening} onOpen={rememberGame} className="phone:order-1 phone:bg-bg-secondary" />}
 
             {showReport && summary && selectedGame && (
               <div className="flex flex-col flex-1 min-h-0 overflow-y-auto phone:order-2 phone:flex-none phone:overflow-visible phone:[&_li>button]:min-h-10">
                 <ReviewSummary
                   summary={summary}
-                  termination={termination}
                   white={{ name: selectedGame.white, rating: selectedGame.whiteRating }}
                   black={{ name: selectedGame.black, rating: selectedGame.blackRating }}
                   username={username}
@@ -1843,6 +1862,9 @@ export default function Analyzer() {
               />
             )}
 
+            {/* How the game ended, at the last move */}
+            {atEnd && outcome && <GameEndCard outcome={outcome} />}
+
             {/* Coach bubble for the current move */}
             {!retry && currentAnalysis && currentPly > 0 && (
               <CoachBubble
@@ -1867,6 +1889,7 @@ export default function Analyzer() {
                 explanations={explanations}
                 loadingExplainPly={loadingExplainPly}
                 onExplain={handleExplain}
+                outcome={outcome}
               />
 
               <EngineLines

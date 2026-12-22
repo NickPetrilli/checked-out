@@ -16,6 +16,7 @@ It works on phones as well as desktops, and can be added to an iPhone's home scr
 ### Analyzer (Game Review)
 - Game list with search and filters for time control, color, result and opponent
 - Stockfish review at depth 15, with every move classified the way Chess.com does: Brilliant, Great, Best, Excellent, Good, Book, Inaccuracy, Mistake, Miss and Blunder, plus Tricky and Forced
+- The result and how the game ended (checkmate, resignation, time, draw and so on), shown throughout and explained at the last move
 - Report with accuracy, move counts, an estimated game rating and a rating for each stage of the game
 - Evaluation graph and bar, engine lines, best-move arrows, clocks and captured pieces
 - **Retry** a mistake to find the better move yourself

@@ -17,13 +17,15 @@ interface PlayerBarProps {
   clock?: number | null;
   /** Highlights the clock (it's this player's move). */
   active?: boolean;
+  /** Final result for this player, e.g. "1", and whether it was a win. */
+  result?: { score: string; outcome: 'win' | 'loss' | 'draw' };
   /** Extra element shown after the name (e.g. a thinking spinner). */
   extra?: React.ReactNode;
 }
 
 /** Chess.com-style player strip: avatar, name, title, rating, captured pieces and clock. */
 export default function PlayerBar({
-  name, rating, title, avatarUrl, color, isUser, captured = [], lead = 0, clock, active, extra,
+  name, rating, title, avatarUrl, color, isUser, captured = [], lead = 0, clock, active, result, extra,
 }: PlayerBarProps) {
   // Captured pieces are drawn in the opponent's color
   const capColor = color === 'w' ? 'b' : 'w';
@@ -103,6 +105,21 @@ export default function PlayerBar({
           )}
         </div>
       </div>
+
+      {result && (
+        <span
+          role="img"
+          aria-label={result.outcome === 'win' ? 'Winner' : result.outcome === 'loss' ? 'Lost' : 'Draw'}
+          title={result.outcome === 'win' ? 'Winner' : result.outcome === 'loss' ? 'Lost' : 'Draw'}
+          className="shrink-0 rounded flex items-center justify-center tabular-nums font-bold"
+          style={{
+            width: 26, height: 26, fontSize: 15, color: '#fff',
+            backgroundColor: result.outcome === 'win' ? 'var(--brand-green)' : result.outcome === 'loss' ? 'var(--move-blunder)' : '#8b8580',
+          }}
+        >
+          {result.score}
+        </span>
+      )}
 
       {clock !== undefined && clock !== null && (
         <div

@@ -21,6 +21,8 @@ interface ChessBoardProps {
   lastMoveSquares?: [string, string] | null;
   /** Badge shown on the destination square of the current move when classified */
   classificationBadge?: { square: string; classification: MoveClass } | null;
+  /** Extra badges, e.g. on the kings when the game is over; top-left, clear of the classification badge */
+  cornerBadges?: { square: string; badge: React.ReactNode }[];
   /** Square of the currently selected piece — rendered with a green overlay */
   selectedSquare?: string | null;
   /** Legal destination squares for the selected piece */
@@ -44,6 +46,7 @@ export default function ChessBoard({
   boardOrientation = 'white',
   lastMoveSquares,
   classificationBadge,
+  cornerBadges,
   selectedSquare,
   legalMoveSquares,
   onSquareClick,
@@ -104,6 +107,7 @@ export default function ChessBoard({
         const badge = classificationBadge?.square === square
           ? classificationBadge.classification
           : null;
+        const corner = cornerBadges?.find((b) => b.square === square)?.badge;
         const lm        = legalMoveSquares?.find(m => m.square === square) ?? null;
         const isLastMove = lastMoveSquares != null &&
           (lastMoveSquares[0] === square || lastMoveSquares[1] === square);
@@ -181,6 +185,25 @@ export default function ChessBoard({
               </div>
             )}
 
+            {/* Corner badge — top-left, overhanging except on the board's edge */}
+            {corner && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: square[1] === (boardOrientation === 'white' ? '8' : '1') ? '1%' : '-14%',
+                  left: square[0] === (boardOrientation === 'white' ? 'a' : 'h') ? '1%' : '-14%',
+                  width: '46%',
+                  aspectRatio: '1',
+                  zIndex: 10,
+                  pointerEvents: 'none',
+                  containerType: 'inline-size',
+                }}
+              >
+                {corner}
+              </div>
+            )}
+
             {/* Legal move dot — empty destination square */}
             {lm && !lm.isCapture && (
               <div
@@ -218,7 +241,7 @@ export default function ChessBoard({
           </div>
         );
       },
-    [classificationBadge, legalMoveSquares, lastMoveSquares, selectedSquare, boardOrientation, markedSquares],
+    [classificationBadge, cornerBadges, legalMoveSquares, lastMoveSquares, selectedSquare, boardOrientation, markedSquares],
   );
 
   return (
