@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import useChessGames from './hooks/useChessGames';
 import { ChessGamesContext, useChessGamesContext } from './context/ChessGamesContext';
@@ -50,7 +50,12 @@ function NavBar() {
       }}
     >
       {/* Logo */}
-      <div className="flex items-center gap-2 mr-auto cursor-default select-none shrink-0">
+      <Link
+        to="/"
+        aria-label="Checked Out, home"
+        onClick={() => setMenuOpen(false)}
+        className="flex items-center gap-2 mr-auto select-none shrink-0 rounded-xl phone:min-h-11 transition-all duration-200 hover:brightness-125"
+      >
         <div
           className="flex items-center justify-center w-8 h-8 rounded-xl"
           style={{
@@ -70,7 +75,7 @@ function NavBar() {
         >
           Checked Out
         </span>
-      </div>
+      </Link>
 
       {/* Loaded-user chip */}
       {username && (
