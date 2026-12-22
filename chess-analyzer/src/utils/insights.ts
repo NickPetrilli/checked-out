@@ -83,7 +83,7 @@ function utcMs(date: string | undefined, time: string | undefined): number | nul
   return Date.UTC(+d[1], +d[2] - 1, +d[3], +t[1], +t[2], +t[3]);
 }
 
-function endingOf(termination: string | undefined, drawn: boolean): Ending {
+export function endingOf(termination: string | undefined, drawn: boolean): Ending {
   const t = (termination ?? '').toLowerCase();
   if (drawn) {
     if (t.includes('repetition')) return 'repetition';
