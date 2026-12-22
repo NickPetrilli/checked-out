@@ -16,6 +16,7 @@ import { scrollWithin } from '../utils/scrollWithin';
 import useIsPhone from '../hooks/useIsPhone';
 import { detectOpening } from '../utils/openings';
 import { CLASS_META, CLASS_PHRASE } from '../utils/classificationMeta';
+import OpeningBar from '../components/lessons/OpeningBar';
 import LoadingGames from '../components/LoadingGames';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import { ensureEngineReady, mainEngine } from '../services/stockfish';
@@ -57,7 +58,6 @@ interface MoveTableProps {
   analysis:          (MoveAnalysis | null)[];
   currentPly:        number;
   onJump:            (idx: number) => void;
-  openingName:       string | null;
   explanations:      Record<number, string>;
   loadingExplainPly: number | null;
   onExplain:         (plyIdx: number) => void;
@@ -65,7 +65,7 @@ interface MoveTableProps {
 
 function MoveTable({
   plies, analysis, currentPly, onJump,
-  openingName, explanations, loadingExplainPly, onExplain,
+  explanations, loadingExplainPly, onExplain,
 }: MoveTableProps) {
   const activeRef   = useRef<HTMLButtonElement>(null);
   const listRef     = useRef<HTMLOListElement>(null);
@@ -103,25 +103,6 @@ function MoveTable({
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
-
-      {/* Opening name — italic, secondary color, 12px */}
-      {openingName && (
-        <div
-          className="shrink-0 px-3 py-2"
-          style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}
-        >
-          <span
-            style={{
-              fontSize: 12,
-              fontStyle: 'italic',
-              color: 'var(--text-secondary)',
-              lineHeight: 1.4,
-            }}
-          >
-            {openingName}
-          </span>
-        </div>
-      )}
 
       {/* Move rows */}
       <ol ref={listRef} aria-label="Move list" className="move-list overflow-y-auto flex-1 min-h-0 list-none m-0 p-0 phone:flex-none phone:max-h-[45dvh]">
@@ -1072,6 +1053,18 @@ export default function Analyzer() {
     void handleSelectGame(game, Number.isFinite(plyParam) ? plyParam + 1 : undefined);
   }, [searchParams, games, handleSelectGame, setSearchParams]);
 
+  /** Before leaving for a lesson: makes the browser's Back button return to this game and move. */
+  const rememberGame = () => {
+    if (!selectedGame) return;
+    if (selectedGame.id.startsWith('playground-')) {
+      sessionStorage.setItem('playground-review-pgn', selectedGame.pgn);
+      return;
+    }
+    const link = new URLSearchParams({ game: selectedGame.id });
+    if (panelTab === 'analysis') link.set('ply', String(currentPly - 1));
+    window.history.replaceState(window.history.state, '', `/analyzer?${link}`);
+  };
+
   // ── Playground game auto-load ────────────────────────────────────────────────
 
   const didLoadPlaygroundRef = useRef(false);
@@ -1814,6 +1807,8 @@ export default function Analyzer() {
               )}
             </div>
 
+            {opening && <OpeningBar name={opening} onOpen={rememberGame} className="phone:order-1 phone:bg-bg-secondary" />}
+
             {showReport && summary && selectedGame && (
               <div className="flex flex-col flex-1 min-h-0 overflow-y-auto phone:order-2 phone:flex-none phone:overflow-visible phone:[&_li>button]:min-h-10">
                 <ReviewSummary
@@ -1869,7 +1864,6 @@ export default function Analyzer() {
                 analysis={analysis}
                 currentPly={currentPly}
                 onJump={(ply) => { goTo(ply); showBoard(); }}
-                openingName={opening}
                 explanations={explanations}
                 loadingExplainPly={loadingExplainPly}
                 onExplain={handleExplain}

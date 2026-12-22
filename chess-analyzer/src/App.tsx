@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import useChessGames from './hooks/useChessGames';
 import { ChessGamesContext, useChessGamesContext } from './context/ChessGamesContext';
@@ -9,6 +9,8 @@ import Heatmap from './pages/Heatmap';
 import Playground from './pages/Playground';
 import Brilliants from './pages/Brilliants';
 import Puzzles from './pages/Puzzles';
+import Lessons from './pages/Lessons';
+import Lesson from './pages/Lesson';
 import Insights from './pages/Insights';
 
 // ── Nav bar ───────────────────────────────────────────────────────────────────
@@ -27,14 +29,14 @@ function NavBar() {
 
   const linkBase =
     'px-3 py-1.5 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer relative ' +
-    'max-[1023px]:px-2 phone:flex phone:items-center phone:min-h-11 phone:px-4 phone:text-base';
+    'max-[1099px]:px-2 min-[768px]:max-[899px]:px-1.5 phone:flex phone:items-center phone:min-h-11 phone:px-4 phone:text-base';
   const active   = `${linkBase} text-white`;
   const inactive = `${linkBase} text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.05]`;
 
   return (
     <nav
       aria-label="Main navigation"
-      className="wood-grain flex items-center gap-2 px-4 py-3 flex-wrap phone:flex-nowrap phone:pb-0 phone:pt-[env(safe-area-inset-top)] phone:pr-2"
+      className="wood-grain flex items-center gap-2 px-4 py-3 phone:pb-0 phone:pt-[env(safe-area-inset-top)] phone:pr-2"
       style={{
         minHeight: 'var(--nav-h)',
         backgroundColor: 'rgba(38, 20, 8, 0.92)',
@@ -48,7 +50,12 @@ function NavBar() {
       }}
     >
       {/* Logo */}
-      <div className="flex items-center gap-2 mr-auto cursor-default select-none shrink-0">
+      <Link
+        to="/"
+        aria-label="Checked Out, home"
+        onClick={() => setMenuOpen(false)}
+        className="flex items-center gap-2 mr-auto select-none shrink-0 rounded-xl phone:min-h-11 transition-all duration-200 hover:brightness-125"
+      >
         <div
           className="flex items-center justify-center w-8 h-8 rounded-xl"
           style={{
@@ -63,12 +70,12 @@ function NavBar() {
           ♚
         </div>
         <span
-          className="font-bold text-base tracking-tight min-[768px]:max-[899px]:hidden"
+          className="font-bold text-base tracking-tight min-[768px]:max-[959px]:hidden"
           style={{ color: 'var(--text-accent)', letterSpacing: '-0.03em' }}
         >
           Checked Out
         </span>
-      </div>
+      </Link>
 
       {/* Loaded-user chip */}
       {username && (
@@ -84,9 +91,9 @@ function NavBar() {
             style={{ backgroundColor: 'var(--brand-green)', boxShadow: '0 0 6px var(--brand-green-glow)' }}
             aria-hidden="true"
           />
-          <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>{username}</span>
-          <span className="max-[1023px]:hidden" style={{ color: 'var(--text-secondary)', opacity: 0.5 }}>·</span>
-          <span className="tabular-nums max-[1023px]:hidden" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+          <span className="font-semibold truncate" title={username} style={{ color: 'var(--text-primary)' }}>{username}</span>
+          <span className="max-[1099px]:hidden" style={{ color: 'var(--text-secondary)', opacity: 0.5 }}>·</span>
+          <span className="tabular-nums whitespace-nowrap shrink-0 max-[1099px]:hidden" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
             {games.length} game{games.length !== 1 ? 's' : ''}
           </span>
           <button
@@ -132,7 +139,7 @@ function NavBar() {
         id="nav-links"
         onClick={() => setMenuOpen(false)}
         className={[
-          'flex items-center gap-0.5',
+          'flex items-center gap-0.5 shrink-0',
           'phone:absolute phone:inset-x-0 phone:top-full phone:flex-col phone:items-stretch phone:gap-1 phone:p-2',
           'phone:max-h-[calc(100dvh-var(--nav-h))] phone:overflow-y-auto phone:bg-bg-secondary phone:shadow-2xl',
           menuOpen ? '' : 'phone:hidden',
@@ -176,7 +183,7 @@ function NavBar() {
           <span className="flex items-center gap-1.5">
             <span
               aria-hidden="true"
-              className="inline-flex items-center justify-center rounded-full"
+              className="inline-flex items-center justify-center rounded-full min-[768px]:max-[899px]:hidden"
               style={{ width: 14, height: 14, backgroundColor: 'var(--move-brilliant)', color: '#fff', fontSize: 7.5, fontWeight: 900, letterSpacing: '-0.06em' }}
             >
               !!
@@ -195,6 +202,18 @@ function NavBar() {
           } : {}}
         >
           Puzzles
+        </NavLink>
+        <NavLink
+          to="/lessons"
+          aria-label="Lessons"
+          className={({ isActive }) => (isActive ? active : inactive)}
+          style={({ isActive }) => isActive ? {
+            background: 'rgba(82, 176, 68, 0.14)',
+            color: 'var(--brand-green)',
+            boxShadow: '0 0 0 1px rgba(82, 176, 68, 0.2)',
+          } : {}}
+        >
+          Lessons
         </NavLink>
         <NavLink
           to="/insights"
@@ -252,6 +271,8 @@ function AnimatedRoutes() {
         <Route path="/analyzer"   element={<Analyzer />} />
         <Route path="/brilliants" element={<Brilliants />} />
         <Route path="/puzzles"    element={<Puzzles />} />
+        <Route path="/lessons"    element={<Lessons />} />
+        <Route path="/lessons/:id" element={<Lesson />} />
         <Route path="/insights"   element={<Insights />} />
         <Route path="/heatmap"    element={<Heatmap />} />
         <Route path="/playground" element={<Playground />} />

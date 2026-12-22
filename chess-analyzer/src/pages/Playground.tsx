@@ -15,6 +15,7 @@ import type { MultiPVResult } from '../services/stockfish';
 import { PIECE_SETS, loadSavedPieceSet, getKingThumbnail } from '../utils/pieceSets';
 import { BOARD_THEMES, loadSavedTheme } from '../utils/boardThemes';
 import type { BoardTheme } from '../utils/boardThemes';
+import OpeningBar from '../components/lessons/OpeningBar';
 import { detectOpening } from '../utils/openings';
 import { scrollWithin } from '../utils/scrollWithin';
 
@@ -1261,13 +1262,7 @@ export default function Playground() {
         </div>
 
         {/* ── Opening name ─────────────────────────────────────────────── */}
-        {openingName && (
-          <div className="shrink-0 px-3 py-2" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-            <span style={{ fontSize: 12, fontStyle: 'italic', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-              {openingName}
-            </span>
-          </div>
-        )}
+        {openingName && <OpeningBar name={openingName} newTab />}
 
         {/* ── Move history ─────────────────────────────────────────────── */}
         {history.length === 0 ? null : (

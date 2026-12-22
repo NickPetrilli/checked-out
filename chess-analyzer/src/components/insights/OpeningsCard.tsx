@@ -1,9 +1,18 @@
 import { useState } from 'react';
-import { totalOf, type OpeningStats, type PlayerColor } from '../../utils/insights';
+import { totalOf, type OpeningRow, type OpeningStats, type PlayerColor } from '../../utils/insights';
+import { lessonForOpening, type LessonSource } from '../../lessons';
+import LessonLink from '../lessons/LessonLink';
 import RecordRow from './RecordRow';
 
 const TOP_FAMILIES   = 8;
 const TOP_VARIATIONS = 6;
+const MAX_LESSONS    = 3;
+
+/** Lessons for the variations played, most played first. */
+function lessonsFor(row: OpeningRow): LessonSource[] {
+  const found = row.variations.map((v) => lessonForOpening(`${row.family} ${v.variation ?? ''}`));
+  return [...new Set(found)].filter((l) => l !== null).slice(0, MAX_LESSONS);
+}
 
 interface OpeningsCardProps {
   color: PlayerColor;
@@ -67,6 +76,7 @@ export default function OpeningsCard({ color, stats, onOpenGames }: OpeningsCard
                 <MoreButton onClick={() => onOpenGames(row.family)}>
                   {n === 1 ? 'See the game' : `See all ${n.toLocaleString()} games`}
                 </MoreButton>
+                {lessonsFor(row).map((l) => <LessonLink key={l.id} lesson={l} />)}
                 {(row.variations.length > 1 || row.variations[0].variation !== null) && vars.map((v) => (
                   <RecordRow
                     key={v.variation ?? ''}
