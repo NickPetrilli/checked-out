@@ -3,6 +3,7 @@
 // a brilliant listed on the Brilliants page shows the same in Game Review.
 
 import type { PositionEval } from './moveClassifier';
+import type { MateScan } from './mates';
 
 /** Bump when the stored eval format changes (invalidates every entry). */
 export const EVAL_FORMAT_VERSION = 1;
@@ -55,6 +56,8 @@ export interface CachedAnalysis {
   classifierVersion: number;
   /** Errors by both sides. Missing or outdated until the Puzzles page needs them (see puzzles.ts). */
   mistakes?: { classifierVersion: number; moves: MistakeMove[] };
+  /** Forced mates in the game. Missing or outdated until Game Review looks for them (see mates.ts). */
+  mates?: MateScan;
 }
 
 const DB_NAME = 'checked-out-analysis';
