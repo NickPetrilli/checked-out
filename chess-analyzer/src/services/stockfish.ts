@@ -98,7 +98,7 @@ function createEngine() {
     return result;
   }
 
-  function runEval(fen: string, depth: number): Promise<EvalResult> {
+  function runEval(fen: string, limit: string): Promise<EvalResult> {
     return new Promise((resolve, reject) => {
       if (!worker) {
         reject(new Error('Chess engine is not ready.'));
@@ -110,6 +110,8 @@ function createEngine() {
 
       const handler = ({ data }: MessageEvent<string>) => {
         if (typeof data !== 'string') return;
+        // Only a bound on the score: a search cut off by a node limit can end on one
+        if (/\b(lower|upper)bound\b/.test(data)) return;
 
         const score = parseScore(data, fen);
         if (score !== null) lastScore = score;
@@ -128,7 +130,7 @@ function createEngine() {
       w.postMessage('setoption name UCI_LimitStrength value false');
       w.postMessage('setoption name MultiPV value 1');
       w.postMessage(`position fen ${fen}`);
-      w.postMessage(`go depth ${depth}`);
+      w.postMessage(`go ${limit}`);
     });
   }
 
@@ -206,7 +208,15 @@ function createEngine() {
     ready: () => ensureWorker(),
     async evaluate(fen: string, depth = 15): Promise<EvalResult> {
       await ensureWorker();
-      return enqueue(() => runEval(fen, depth));
+      return enqueue(() => runEval(fen, `depth ${depth}`));
+    },
+    /**
+     * Searches a fixed number of positions instead of to a fixed depth. Forcing
+     * lines are narrow, so this gets far deeper into them (mates included).
+     */
+    async evaluateNodes(fen: string, nodes: number): Promise<EvalResult> {
+      await ensureWorker();
+      return enqueue(() => runEval(fen, `nodes ${nodes}`));
     },
     async evaluateMultiPV(fen: string, depth = 18, numLines = 5): Promise<MultiPVResult> {
       await ensureWorker();

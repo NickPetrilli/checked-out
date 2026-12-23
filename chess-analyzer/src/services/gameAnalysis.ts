@@ -6,6 +6,7 @@ import {
   classifyGame, parsePlies, terminalEval,
   type PositionEval, type Ply,
 } from './moveClassifier';
+import { scanForMates, type MateScan, type Search } from './mates';
 import {
   CLASSIFIER_VERSION, EVAL_FORMAT_VERSION,
   putCachedAnalysis, notifyAnalysisSaved,
@@ -39,6 +40,19 @@ let reviews = 0;
 let onReviewsDone: (() => void)[] = [];
 const reviewsDone = () => new Promise<void>((resolve) => { onReviewsDone.push(resolve); });
 
+/** Runs `work` on the pooled engines with the background scan held back. */
+export async function withScanPaused<T>(work: () => Promise<T>): Promise<T> {
+  reviews++;
+  try {
+    return await work();
+  } finally {
+    if (--reviews === 0) {
+      for (const resolve of onReviewsDone) resolve();
+      onReviewsDone = [];
+    }
+  }
+}
+
 export interface ReviewOptions {
   depth: number;
   /** `evals` is filled from the start of the game up to the first position still being worked on. */
@@ -62,8 +76,7 @@ export async function reviewPositions(
   let done = 0;
   let shown = 0;
 
-  reviews++;
-  try {
+  await withScanPaused(async () => {
     await Promise.all(Array.from({ length: POOL_SIZE }, async (_, lane) => {
       const engine = pooledEngine(lane);
       while (next < fens.length) {
@@ -83,12 +96,7 @@ export async function reviewPositions(
         }
       }
     }));
-  } finally {
-    if (--reviews === 0) {
-      for (const resolve of onReviewsDone) resolve();
-      onReviewsDone = [];
-    }
-  }
+  });
   return isCancelled?.() ? null : evals;
 }
 
@@ -109,6 +117,27 @@ export async function scanPositions(
     if (!isCancelled?.()) onPosition?.();
   }
   return isCancelled?.() ? null : evals;
+}
+
+/** One node-limited search function per pooled engine. */
+export function pooledSearches(): Search[] {
+  return Array.from({ length: POOL_SIZE }, (_, lane): Search => (
+    (fen, nodes) => pooledEngine(lane).evaluateNodes(fen, nodes)
+  ));
+}
+
+/**
+ * Looks for forced mates in a reviewed game, on all pooled engines. The result
+ * includes the evaluations, corrected where the deeper search saw more.
+ * Returns null if cancelled.
+ */
+export function findMates(
+  plies: Ply[],
+  fens: string[],
+  evals: Evals,
+  opts: { onProgress?: (done: number, total: number) => void; isCancelled?: () => boolean },
+) {
+  return withScanPaused(() => scanForMates(plies, fens, evals, { ...opts, searches: pooledSearches() }));
 }
 
 export function ratingOpts(game: ParsedGame) {
@@ -145,6 +174,7 @@ export async function saveAnalysis(
   plies: Ply[],
   evals: (PositionEval | null)[],
   depth: number,
+  mates?: MateScan,
 ): Promise<CachedAnalysis> {
   const rec: CachedAnalysis = {
     gameId: game.id,
@@ -154,6 +184,7 @@ export async function saveAnalysis(
     evals,
     highlights: buildHighlights(plies, evals, game),
     classifierVersion: CLASSIFIER_VERSION,
+    ...(mates && { mates }),
   };
   await putCachedAnalysis(rec);
   notifyAnalysisSaved(game.id);

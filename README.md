@@ -19,6 +19,7 @@ It works on phones as well as desktops, and can be added to an iPhone's home scr
 - The result and how the game ended (checkmate, resignation, time, draw and so on), shown throughout and explained at the last move
 - Report with accuracy, move counts, an estimated game rating and a rating for each stage of the game
 - Evaluation graph and bar, engine lines, best-move arrows, clocks and captured pieces
+- **Mates**: every forced mate either side missed or allowed, found by a deeper search after the review. Play the line on the board against the best defence, try any other defence, and see which replies would have escaped.
 - **Retry** a mistake to find the better move yourself
 - AI coach that explains a move (optional, needs an API key)
 - The opening's name, with a link to its lesson
@@ -86,6 +87,7 @@ On Vercel, set `GEMINI_API_KEY` instead. The key then stays on the server, behin
 - **No backend for your games.** Games come straight from Chess.com's public API to the browser, and Stockfish 18 Lite runs in the browser as a Web Worker. The AI coach is the only server code.
 - **Saved in the browser.** Games and engine analysis are kept in IndexedDB; lesson progress, puzzle progress and settings are saved there too. Nothing syncs between devices.
 - **Shared analysis.** Game Review, Brilliants and Puzzles use the same saved analysis, so each game is analyzed once and the pages agree with each other.
+- **Forced mates** get their own search. Wherever a side is winning, Stockfish searches 500,000 positions instead of stopping at depth 15, and 1,000,000 before a mate is called missed or allowed. Every line shown has been played through to checkmate. Mates longer than 8 moves are left out.
 - **Move classification** is based on the expected-points thresholds Chess.com publishes. The accuracy and game rating in Game Review are this app's own estimates, so they can differ from Chess.com's.
 - **Streamed files.** Move sounds come from Chess.com's servers and three of the piece sets from Lichess's, so those need a connection.
 

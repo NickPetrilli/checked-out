@@ -19,6 +19,12 @@ import { CLASS_META, CLASS_PHRASE } from '../utils/classificationMeta';
 import { GameEndCard, KingBadge, ResultBar } from '../components/GameOutcome';
 import { gameOutcome, kingSquare, type GameOutcome } from '../utils/gameOutcome';
 import OpeningBar from '../components/lessons/OpeningBar';
+import MateChances, { MateNote, type MateSearchState } from '../components/mates/MateChances';
+import MateExplorerPanel from '../components/mates/MateExplorerPanel';
+import PromotionPicker from '../components/PromotionPicker';
+import useMateExplorer from '../hooks/useMateExplorer';
+import { MATE_SCAN_VERSION, type MateChance } from '../services/mates';
+import { sideNames } from '../utils/mateText';
 import LoadingGames from '../components/LoadingGames';
 import { useChessGamesContext } from '../context/ChessGamesContext';
 import { ensureEngineReady, mainEngine } from '../services/stockfish';
@@ -27,7 +33,7 @@ import {
   classifyGame, summarizeGame, parsePlies, pvToSan, winPct, uciToSan, moveToUci, CLASS_ORDER,
   type Ply, type PositionEval, type MoveAnalysis, type MoveClass, type SideSummary,
 } from '../services/moveClassifier';
-import { reviewPositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
+import { findMates, reviewPositions, saveAnalysis, ratingOpts, REVIEW_DEPTH } from '../services/gameAnalysis';
 import { getCachedAnalysis } from '../services/analysisCache';
 import { formatEvalLabel, EvalBar } from '../utils/evalBar';
 import { BOARD_THEMES, loadSavedTheme } from '../utils/boardThemes';
@@ -760,11 +766,13 @@ interface EngineLinesProps {
   fen:        string;
   plyEval:    PositionEval | null;
   isAnalyzed: boolean;
+  /** Loaded from an earlier review instead of analyzed just now. */
+  saved:      boolean;
   expanded:   boolean;
   onToggle:   () => void;
 }
 
-function EngineLines({ fen, plyEval, isAnalyzed, expanded, onToggle }: EngineLinesProps) {
+function EngineLines({ fen, plyEval, isAnalyzed, saved, expanded, onToggle }: EngineLinesProps) {
   const lines = useMemo(
     () => (plyEval?.lines ?? []).map((l) => ({ score: l.score, san: pvToSan(fen, l.pv, 7) })),
     [fen, plyEval],
@@ -831,7 +839,7 @@ function EngineLines({ fen, plyEval, isAnalyzed, expanded, onToggle }: EngineLin
                 </div>
               ))}
               <p style={{ fontSize: 10, color: 'var(--text-secondary)', opacity: 0.4, marginTop: 4 }}>
-                Depth: {plyEval.depth || REVIEW_DEPTH} · Stockfish 18
+                Depth: {plyEval.depth || REVIEW_DEPTH} · Stockfish 18{saved && ' · Saved analysis'}
               </p>
             </>
           )}
@@ -924,9 +932,15 @@ export default function Analyzer() {
   const [activeExplanationPly, setActiveExplanationPly] = useState<number | null>(null);
   const [showEngineLines,      setShowEngineLines]      = useState(true);
   const [showBestMoveFor,      setShowBestMoveFor]      = useState<number | null>(null);
-  const [panelTab,             setPanelTab]             = useState<'report' | 'analysis'>('report');
+  const [panelTab,             setPanelTab]             = useState<'report' | 'analysis' | 'mates'>('report');
+  const [mateSearch,           setMateSearch]           = useState<MateSearchState>({ status: 'idle' });
 
   const cancelRef       = useRef(0);
+
+  // Playing through a forced mate: takes over the board and the side panel
+  const explorer      = useMateExplorer(flipped);
+  const exploring     = explorer.chance !== null;
+  const closeExplorer = explorer.close;
 
   // On phones the game list is its own screen, shown until a game is open
   const isPhone  = useIsPhone();
@@ -977,6 +991,30 @@ export default function Analyzer() {
     setPieceSetState(found);
   }, []);
 
+  // ── Forced mates ────────────────────────────────────────────────────────────
+
+  /** Runs after the review: a deeper search for mates, saved with the game's analysis. */
+  const searchForMates = useCallback(
+    async (game: ParsedGame, newPlies: Ply[], newFens: string[], reviewed: (PositionEval | null)[], depth: number, token: number) => {
+      const isCancelled = () => cancelRef.current !== token;
+      setMateSearch({ status: 'searching', done: 0, total: 0 });
+      try {
+        const found = await findMates(newPlies, newFens, reviewed, {
+          isCancelled,
+          onProgress: (done, total) => setMateSearch({ status: 'searching', done, total }),
+        });
+        if (!found || isCancelled()) return;
+        setEvals(found.evals);
+        setMateSearch({ status: 'done', chances: found.scan.chances });
+        if (!game.id.startsWith('playground-')) void saveAnalysis(game, newPlies, found.evals, depth, found.scan);
+      } catch (err) {
+        console.error('Mate search failed:', err);
+        if (!isCancelled()) setMateSearch({ status: 'failed' });
+      }
+    },
+    [],
+  );
+
   // ── Game selection ──────────────────────────────────────────────────────────
 
   const handleSelectGame = useCallback(
@@ -993,6 +1031,8 @@ export default function Analyzer() {
       setClocks(parsed.clocks);
       setInitialClock(parsed.initialClock);
       setRetry(null);
+      closeExplorer();
+      setMateSearch({ status: 'idle' });
       setEvals(new Array(newFens.length).fill(null));
       setCurrentPly(jumpToPly ?? 0);
       setIsAnalyzing(true);
@@ -1016,6 +1056,8 @@ export default function Analyzer() {
         setAnalysisDone(newFens.length);
         setFromCache(true);
         setIsAnalyzing(false);
+        if (cached.mates?.version === MATE_SCAN_VERSION) setMateSearch({ status: 'done', chances: cached.mates.chances });
+        else if (!engineError) void searchForMates(game, newPlies, newFens, cached.evals, cached.depth, token);
         return;
       }
 
@@ -1035,11 +1077,14 @@ export default function Analyzer() {
       if (!result || cancelRef.current !== token) return;
 
       setIsAnalyzing(false);
-      if (!game.id.startsWith('playground-') && result.every(Boolean)) {
-        void saveAnalysis(game, newPlies, result, REVIEW_DEPTH);
+      if (!result.every(Boolean)) {
+        setMateSearch({ status: 'failed' });
+        return;
       }
+      if (!game.id.startsWith('playground-')) void saveAnalysis(game, newPlies, result, REVIEW_DEPTH);
+      void searchForMates(game, newPlies, newFens, result, REVIEW_DEPTH, token);
     },
-    [selectGame, engineError, username],
+    [selectGame, engineError, username, closeExplorer, searchForMates],
   );
 
   // ── Deep link: /analyzer?game=<id>&ply=<index> (from the Brilliants page) ────
@@ -1133,22 +1178,29 @@ export default function Analyzer() {
       setCurrentPly(Math.max(0, Math.min(idx, fens.length - 1)));
       setPanelTab('analysis');
       setRetry(null);
+      closeExplorer();
     },
-    [fens.length],
+    [fens.length, closeExplorer],
   );
+
+  // The ◀ ▶ buttons and arrow keys step through the mating line while exploring one
+  const { goTo: explorerGoTo } = explorer;
+  const position = exploring ? explorer.at : currentPly;
+  const lastPosition = exploring ? explorer.line.length : fens.length - 1;
+  const step = exploring ? explorerGoTo : goTo;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
-      if (e.key === 'ArrowLeft')  goTo(currentPly - 1);
-      if (e.key === 'ArrowRight') goTo(currentPly + 1);
-      if (e.key === 'Home')       goTo(0);
-      if (e.key === 'End')        goTo(fens.length - 1);
+      if (e.key === 'ArrowLeft')  step(position - 1);
+      if (e.key === 'ArrowRight') step(position + 1);
+      if (e.key === 'Home')       step(0);
+      if (e.key === 'End')        step(lastPosition);
       if (e.key === 'f' || e.key === 'F') setFlipped((f) => !f);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentPly, goTo, fens.length]);
+  }, [position, step, lastPosition]);
 
   // Clear Coach Analysis panel whenever the user navigates to a different move
   useEffect(() => {
@@ -1306,16 +1358,17 @@ export default function Analyzer() {
   const currentFen      = fens[currentPly] ?? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
   const currentEval     = evals[currentPly];
   const currentAnalysis = currentPly > 0 ? analysis[currentPly - 1] ?? null : null;
-  const showReport      = panelTab === 'report' && !!summary;
+  const view            = summary ? panelTab : 'analysis';
+  const boardEval       = exploring ? explorer.score : currentEval?.score;
 
-  // While retrying, the board shows the retry position instead of the game
-  const boardFen  = retry ? retry.fen : currentFen;
+  // While retrying or exploring a mate, the board shows that position instead of the game
+  const boardFen  = exploring ? explorer.fen : retry ? retry.fen : currentFen;
   const material  = useMemo(() => materialFromFen(boardFen), [boardFen]);
   const outcome   = useMemo(
     () => (selectedGame && plies.length > 0 ? gameOutcome(selectedGame, username, fens[fens.length - 1]) : null),
     [selectedGame, username, plies.length, fens],
   );
-  const atEnd     = !retry && plies.length > 0 && currentPly === plies.length;
+  const atEnd     = !retry && !exploring && plies.length > 0 && currentPly === plies.length;
   const kingBadges = useMemo(() => {
     if (!atEnd || !outcome || outcome.ending === 'aborted') return undefined;
     return (['w', 'b'] as const).flatMap((color) => {
@@ -1330,6 +1383,34 @@ export default function Analyzer() {
     return initialClock;
   };
   const sideToMove = boardFen.split(' ')[1] as 'w' | 'b';
+
+  const names = useMemo(() => {
+    // Playground games call the user "You"
+    const me = (selectedGame?.id.startsWith('playground-') ? 'You' : username).toLowerCase();
+    const [white, black] = [selectedGame?.white ?? 'White', selectedGame?.black ?? 'Black'];
+    return sideNames(white, black, !me ? null : white.toLowerCase() === me ? 'w' : black.toLowerCase() === me ? 'b' : null);
+  }, [selectedGame, username]);
+
+  const chances = mateSearch.status === 'done' ? mateSearch.chances : [];
+
+  const openMate = (chance: MateChance) => {
+    setRetry(null);
+    setActiveExplanationPly(null);
+    setShowBestMoveFor(null);
+    setCurrentPly(chance.ply);
+    setPanelTab('mates');
+    explorer.open(chance);
+    showBoard();
+  };
+
+  // What the move on the board had to do with a forced mate
+  const mateNotes = chances.flatMap((c): { text: string; chance: MateChance }[] => {
+    if (currentPly === 0) return [];
+    if (c.ply === currentPly - 1 && c.result === 'missed') return [{ chance: c, text: `${c.playedSan} missed mate in ${c.mateIn}` }];
+    if (c.ply === currentPly - 1 && c.result === 'slower') return [{ chance: c, text: `There was a quicker mate in ${c.mateIn}` }];
+    if (c.allowedBy?.ply === currentPly - 1) return [{ chance: c, text: `${c.allowedBy.san} allowed a forced mate` }];
+    return [];
+  });
 
   // Summary rows: jump to the next move of that class (cycles through the game)
   const findNext = useCallback((c: MoveClass) => {
@@ -1640,17 +1721,17 @@ export default function Analyzer() {
 
           {/* Eval bar (vertical, 20px) + Board side by side */}
           <div className="flex items-stretch gap-1.5 phone:gap-1 phone:pr-1 phone:w-full phone:mx-auto phone:max-w-[calc(100svh-var(--nav-h)-var(--bottom-bar-h))]">
-            <EvalBar score={currentEval?.score} flipped={flipped} />
-            <div className="flex-1 min-w-0">
+            <EvalBar score={boardEval} flipped={flipped} />
+            <div className="flex-1 min-w-0 relative">
               <ChessBoard
                 fen={boardFen}
-                bestMoveArrow={retry ? null : bestMoveArrow}
+                bestMoveArrow={exploring ? explorer.board.arrow : retry ? null : bestMoveArrow}
                 darkSquareStyle={{ backgroundColor: boardTheme.dark }}
                 lightSquareStyle={{ backgroundColor: boardTheme.light }}
                 boardOrientation={flipped ? 'black' : 'white'}
-                lastMoveSquares={retry ? retry.lastMove : lastMoveSquares}
+                lastMoveSquares={exploring ? explorer.board.lastMove : retry ? retry.lastMove : lastMoveSquares}
                 classificationBadge={
-                  retry
+                  exploring ? null : retry
                     ? (retry.state === 'correct' || retry.state === 'solution') && retry.lastMove
                       ? { square: retry.lastMove[1], classification: 'best' }
                       : null
@@ -1658,13 +1739,30 @@ export default function Analyzer() {
                 }
                 cornerBadges={kingBadges}
                 pieces={pieceSet.pieces}
-                onMove={retryChess ? handleRetryMove : undefined}
-                onDragBegin={retryChess ? handleRetryDragBegin : undefined}
-                onDragEnd={retryChess ? () => { setRetrySelected(null); setRetryLegal([]); } : undefined}
-                onSquareClick={retryChess ? handleRetrySquareClick : undefined}
-                selectedSquare={retry ? retrySelected : null}
-                legalMoveSquares={retry ? retryLegal.map((m) => ({ square: m.to, isCapture: !!m.captured })) : undefined}
+                {...(exploring ? {
+                  onMove: explorer.board.tryMove,
+                  onDragBegin: explorer.board.select,
+                  onDragEnd: explorer.board.deselect,
+                  onSquareClick: explorer.board.clickSquare,
+                  selectedSquare: explorer.board.selected,
+                  legalMoveSquares: explorer.board.legal,
+                } : {
+                  onMove: retryChess ? handleRetryMove : undefined,
+                  onDragBegin: retryChess ? handleRetryDragBegin : undefined,
+                  onDragEnd: retryChess ? () => { setRetrySelected(null); setRetryLegal([]); } : undefined,
+                  onSquareClick: retryChess ? handleRetrySquareClick : undefined,
+                  selectedSquare: retry ? retrySelected : null,
+                  legalMoveSquares: retry ? retryLegal.map((m) => ({ square: m.to, isCapture: !!m.captured })) : undefined,
+                })}
               />
+              {explorer.board.promotion && (
+                <PromotionPicker
+                  color={explorer.board.promotion.color}
+                  pieces={pieceSet.pieces ?? null}
+                  onPick={explorer.board.promotion.pick}
+                  onCancel={explorer.board.promotion.cancel}
+                />
+              )}
             </div>
           </div>
 
@@ -1693,14 +1791,14 @@ export default function Analyzer() {
               style={{ color: 'var(--text-secondary)', minWidth: 48, textAlign: 'right' }}
               aria-live="polite"
             >
-              {currentEval ? formatScore(currentEval.score) : ''}
+              {boardEval !== undefined ? formatScore(boardEval) : ''}
             </span>
 
             {[
-              { label: '⏮', ariaLabel: 'Go to start',     key: 'start', action: () => goTo(0),               disabled: currentPly === 0 },
-              { label: '◀', ariaLabel: 'Previous move',   key: 'prev',  action: () => goTo(currentPly - 1),  disabled: currentPly === 0 },
-              { label: '▶', ariaLabel: 'Next move',       key: 'next',  action: () => goTo(currentPly + 1),  disabled: currentPly >= fens.length - 1 },
-              { label: '⏭', ariaLabel: 'Go to last move', key: 'end',   action: () => goTo(fens.length - 1), disabled: currentPly >= fens.length - 1 },
+              { label: '⏮', ariaLabel: 'Go to start',     key: 'start', action: () => step(0),            disabled: position === 0 },
+              { label: '◀', ariaLabel: 'Previous move',   key: 'prev',  action: () => step(position - 1), disabled: position === 0 },
+              { label: '▶', ariaLabel: 'Next move',       key: 'next',  action: () => step(position + 1), disabled: position >= lastPosition },
+              { label: '⏭', ariaLabel: 'Go to last move', key: 'end',   action: () => step(lastPosition), disabled: position >= lastPosition },
             ].map(({ label, ariaLabel, key, action, disabled }) => (
               <button
                 key={key}
@@ -1721,7 +1819,7 @@ export default function Analyzer() {
                 style={{ color: 'var(--text-secondary)' }}
                 aria-live="polite"
               >
-                {currentPly}/{plies.length}
+                {position}/{exploring ? lastPosition : plies.length}
               </span>
             )}
 
@@ -1798,38 +1896,54 @@ export default function Analyzer() {
               style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}
             >
               <div role="tablist" aria-label="Game review view" className="flex items-center gap-1">
-                <span className="flex items-center gap-1.5 pl-1 pr-2">
+                <span className="flex items-center gap-1.5 pl-1 pr-2 whitespace-nowrap">
                   <ClassificationIcon c="best" size={18} title={false} />
                   <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-accent)' }}>Game Review</span>
                 </span>
-                {summary && (['report', 'analysis'] as const).map((t) => (
+                {summary && (['report', 'analysis', 'mates'] as const).map((t) => (
                   <button
                     key={t}
                     role="tab"
-                    aria-selected={showReport === (t === 'report')}
-                    onClick={() => setPanelTab(t)}
-                    className="px-2 py-1 phone:px-4 phone:min-h-10 rounded text-xs font-semibold transition-colors cursor-pointer"
+                    aria-selected={view === t}
+                    onClick={() => { closeExplorer(); setPanelTab(t); }}
+                    className="px-2 py-1 phone:px-3 phone:min-h-10 rounded text-xs font-semibold transition-colors cursor-pointer"
                     style={{
-                      backgroundColor: showReport === (t === 'report') ? 'rgba(82,176,68,0.16)' : 'transparent',
-                      color: showReport === (t === 'report') ? 'var(--brand-green)' : 'var(--text-secondary)',
-                      boxShadow: showReport === (t === 'report') ? '0 0 0 1px rgba(82,176,68,0.25)' : 'none',
+                      backgroundColor: view === t ? 'rgba(82,176,68,0.16)' : 'transparent',
+                      color: view === t ? 'var(--brand-green)' : 'var(--text-secondary)',
+                      boxShadow: view === t ? '0 0 0 1px rgba(82,176,68,0.25)' : 'none',
                     }}
                   >
-                    {t === 'report' ? 'Report' : 'Moves'}
+                    {t === 'report' ? 'Report' : t === 'analysis' ? 'Moves' : `Mates${chances.length > 0 ? ` ${chances.length}` : ''}`}
                   </button>
                 ))}
               </div>
-              {fromCache && (
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', opacity: 0.6 }} title="Loaded from saved analysis">
-                  saved
-                </span>
-              )}
             </div>
 
-            {outcome && <ResultBar outcome={outcome} className="phone:order-1 phone:bg-bg-secondary" />}
-            {opening && <OpeningBar name={opening} onOpen={rememberGame} className="phone:order-1 phone:bg-bg-secondary" />}
+            {outcome && !exploring && <ResultBar outcome={outcome} className="phone:order-1 phone:bg-bg-secondary" />}
+            {opening && !exploring && <OpeningBar name={opening} onOpen={rememberGame} className="phone:order-1 phone:bg-bg-secondary" />}
 
-            {showReport && summary && selectedGame && (
+            {exploring && (
+              <MateExplorerPanel
+                ex={explorer}
+                names={names}
+                onClose={closeExplorer}
+                onShowAllowed={() => {
+                  const allowedBy = explorer.chance?.allowedBy;
+                  if (!allowedBy) return;
+                  goTo(allowedBy.ply + 1);
+                  setShowBestMoveFor(allowedBy.better ? allowedBy.ply : null);
+                  showBoard();
+                }}
+              />
+            )}
+
+            {!exploring && view === 'mates' && (
+              <div className="flex-1 min-h-0 overflow-y-auto phone:order-2 phone:flex-none phone:overflow-visible">
+                <MateChances search={mateSearch} names={names} onOpen={openMate} />
+              </div>
+            )}
+
+            {view === 'report' && summary && selectedGame && (
               <div className="flex flex-col flex-1 min-h-0 overflow-y-auto phone:order-2 phone:flex-none phone:overflow-visible phone:[&_li>button]:min-h-10">
                 <ReviewSummary
                   summary={summary}
@@ -1849,7 +1963,7 @@ export default function Analyzer() {
               </div>
             )}
 
-            <div style={{ display: showReport ? 'none' : 'contents' }}>
+            <div style={{ display: view === 'analysis' ? 'contents' : 'none' }}>
             {/* Retry panel replaces the coach bubble while retrying */}
             {retry && plies[retry.ply] && (
               <RetryPanel
@@ -1880,6 +1994,10 @@ export default function Analyzer() {
               />
             )}
 
+            {!retry && mateNotes.map(({ text, chance }) => (
+              <MateNote key={`${chance.ply}-${text}`} text={text} onOpen={() => openMate(chance)} />
+            ))}
+
             <div className="flex flex-col flex-1 min-h-0 overflow-hidden phone:order-2 phone:flex-none">
               <MoveTable
                 plies={plies}
@@ -1896,6 +2014,7 @@ export default function Analyzer() {
                 fen={currentFen}
                 plyEval={currentEval ?? null}
                 isAnalyzed={analysisComplete}
+                saved={fromCache}
                 expanded={showEngineLines}
                 onToggle={() => setShowEngineLines(o => !o)}
               />
